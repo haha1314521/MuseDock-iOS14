@@ -11,14 +11,30 @@ permissions:
 jobs:
   build:
     runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install tools
+      - name: Install xcodegen and ldid
         run: |
+          set -euo pipefail
+          echo "[$(date +%T)] brew install start"
           brew install xcodegen ldid
-          python3 -m pip install --break-system-packages lief || python3 -m pip install lief
+          echo "[$(date +%T)] brew install done"
+          xcodegen --version
+          ldid 2>&1 | head -2 || true
+
+      - name: Install LIEF wheel
+        run: |
+          set -euo pipefail
+          echo "[$(date +%T)] pip install start"
+          python3 -m pip install --break-system-packages --only-binary=:all: "lief==1.0.0" || python3 -m pip install --only-binary=:all: "lief==1.0.0"
+          echo "[$(date +%T)] pip install done"
           python3 -c "import lief; print('lief', lief.__version__)"
 
       - name: Build MuseDock manager app
