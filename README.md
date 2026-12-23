@@ -10,6 +10,9 @@ iOS 14/15/16 自带的 WebKit 太旧，Muse 网页版打不开；而 `muse-launc
 
 ## 产物（GitHub Releases）
 
+下载地址：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v1.0.0
+
+
 - `MuseDock.ipa` — 多账号管理面板（槽位改名/备注、点「打开」跳转到对应分身）
 - `Muse1.tipa` ~ `Muse10.tipa` — 10 个互相隔离的 Muse 分身（基于官方 Reynard 0.26.0 TrollStore 版，已改 bundle id、独立 URL scheme `musedockN`、注入 `libMuseDefaults.dylib` 并 ldid 重签）
 
