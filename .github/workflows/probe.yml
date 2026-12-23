@@ -2,15 +2,19 @@ name: Runner probe
 on:
   workflow_dispatch:
 jobs:
-  ubuntu:
-    runs-on: ubuntu-latest
+  mac26:
+    runs-on: macos-26
     steps:
-      - run: echo ubuntu ok
-  mac14:
-    runs-on: macos-14
+      - run: echo mac26 ok
+  maclatest:
+    runs-on: macos-latest
     steps:
-      - run: echo mac14 ok
-  mac15:
-    runs-on: macos-15
+      - run: echo maclatest ok
+  xcode27:
+    runs-on: xcode-27
     steps:
-      - run: echo mac15 ok
+      - run: echo xcode27 ok
+  mac15intel:
+    runs-on: macos-15-intel
+    steps:
+      - run: echo mac15intel ok
