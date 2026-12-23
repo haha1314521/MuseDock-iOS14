@@ -12,29 +12,28 @@ jobs:
   build:
     runs-on: macos-15-intel
     timeout-minutes: 60
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-      HOMEBREW_NO_INSTALL_CLEANUP: "1"
-      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install xcodegen and ldid
+      - name: Install xcodegen and ldid (prebuilt)
         run: |
           set -euo pipefail
-          echo "[$(date +%T)] brew install start"
-          brew install xcodegen ldid
-          echo "[$(date +%T)] brew install done"
+          mkdir -p "$RUNNER_TEMP/tools"
+          curl -L --fail --retry 3 -o "$RUNNER_TEMP/tools/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/tools/xcodegen.zip" -d "$RUNNER_TEMP/tools"
+          sudo "$RUNNER_TEMP/tools/xcodegen/install.sh"
+          curl -L --fail --retry 3 -o "$RUNNER_TEMP/tools/ldid" \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          sudo install -m 0755 "$RUNNER_TEMP/tools/ldid" /usr/local/bin/ldid
           xcodegen --version
           ldid 2>&1 | head -2 || true
 
       - name: Install LIEF wheel
         run: |
           set -euo pipefail
-          echo "[$(date +%T)] pip install start"
           python3 -m pip install --break-system-packages --only-binary=:all: "lief==1.0.0" || python3 -m pip install --only-binary=:all: "lief==1.0.0"
-          echo "[$(date +%T)] pip install done"
           python3 -c "import lief; print('lief', lief.__version__)"
 
       - name: Build MuseDock manager app
@@ -55,6 +54,7 @@ jobs:
           ldid -Stools/entitlements/MuseDock.entitlements dist/Payload/MuseDock.app/MuseDock
           (cd dist && zip -qry MuseDock.ipa Payload)
           rm -rf dist/Payload
+          ls -lh dist/MuseDock.ipa
 
       - name: Download Reynard TrollStore build
         run: |
@@ -93,9 +93,9 @@ jobs:
             iOS 14+ Muse 多账号套件（Reynard / Gecko 内核）。
 
             - `MuseDock.ipa`：多账号管理面板（列表 / 备注 / 一键进入）
-            - `Muse1.tipa` ~ `Muse10.tipa`：10 个互相隔离的 Muse 分身（基于 Reynard 0.26.0 TrollStore 版，已预置新标签页打开 muse.ai）
+            - `Muse1.tipa` ~ `Muse10.tipa`：10 个互相隔离的 Muse 分身（基于 Reynard 0.26.0 TrollStore 版，预置新标签页打开 muse.ai）
 
-            安装：用 TrollStore（或 AltStore / 爱思）分别安装需要的 MuseN.tipa；再安装 MuseDock.ipa。打开 MuseDock，点对应槽位的「打开」即可。
+            安装：用 TrollStore 安装需要的 MuseN.tipa，再安装 MuseDock.ipa。打开 MuseDock 点对应槽位的「打开」即可。
           files: |
             dist/MuseDock.ipa
             dist/Muse1.tipa
