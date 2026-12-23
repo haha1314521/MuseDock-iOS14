@@ -1,0 +1,5 @@
+build/
+dist/
+Reynard-TrollStore.tipa
+DerivedData/
+.DS_Store

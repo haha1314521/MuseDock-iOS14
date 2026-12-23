@@ -1,0 +1,94 @@
+name: Build MuseDock iOS 14
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          brew install xcodegen ldid
+          python3 -m pip install --break-system-packages lief || python3 -m pip install lief
+          python3 -c "import lief; print('lief', lief.__version__)"
+
+      - name: Build MuseDock manager app
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          xcodebuild archive \
+            -project MuseDock.xcodeproj \
+            -scheme MuseDock \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/MuseDock.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" PROVISIONING_PROFILE_SPECIFIER=""
+          rm -rf dist
+          mkdir -p dist/Payload
+          cp -R build/MuseDock.xcarchive/Products/Applications/MuseDock.app dist/Payload/
+          ldid -Stools/entitlements/MuseDock.entitlements dist/Payload/MuseDock.app/MuseDock
+          (cd dist && zip -qry MuseDock.ipa Payload)
+          rm -rf dist/Payload
+
+      - name: Download Reynard TrollStore build
+        run: |
+          curl -L --fail --retry 3 -o Reynard-TrollStore.tipa \
+            https://github.com/minh-ton/reynard-browser/releases/download/0.26.0/Reynard-TrollStore.tipa
+          ls -lh Reynard-TrollStore.tipa
+
+      - name: Compile Muse defaults dylib
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang \
+            -arch arm64 -miphoneos-version-min=13.0 -isysroot "$SDK" \
+            -dynamiclib -O2 -framework Foundation \
+            tools/muse_defaults.m -o dist/libMuseDefaults.dylib
+          ldid -S dist/libMuseDefaults.dylib
+          ls -lh dist/libMuseDefaults.dylib
+
+      - name: Generate 10 isolated Muse clones
+        run: |
+          set -euo pipefail
+          python3 tools/build_clones.py \
+            --reynard Reynard-TrollStore.tipa \
+            --out dist \
+            --dylib dist/libMuseDefaults.dylib \
+            --entitlements tools/entitlements \
+            --count 10
+          ls -lh dist
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: MuseDock iOS 14 · Muse 多账号
+          body: |
+            iOS 14+ Muse 多账号套件（Reynard / Gecko 内核）。
+
+            - `MuseDock.ipa`：多账号管理面板（列表 / 备注 / 一键进入）
+            - `Muse1.tipa` ~ `Muse10.tipa`：10 个互相隔离的 Muse 分身（基于 Reynard 0.26.0 TrollStore 版，已预置新标签页打开 muse.ai）
+
+            安装：用 TrollStore（或 AltStore / 爱思）分别安装需要的 MuseN.tipa；再安装 MuseDock.ipa。打开 MuseDock，点对应槽位的「打开」即可。
+          files: |
+            dist/MuseDock.ipa
+            dist/Muse1.tipa
+            dist/Muse2.tipa
+            dist/Muse3.tipa
+            dist/Muse4.tipa
+            dist/Muse5.tipa
+            dist/Muse6.tipa
+            dist/Muse7.tipa
+            dist/Muse8.tipa
+            dist/Muse9.tipa
+            dist/Muse10.tipa

@@ -1,0 +1,34 @@
+name: MuseDock
+options:
+  bundleIdPrefix: com.haha1314521
+  deploymentTarget:
+    iOS: "14.0"
+  xcodeVersion: "15.0"
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "14.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+targets:
+  MuseDock:
+    type: application
+    platform: iOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: MuseDock
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.haha1314521.musedock
+        PRODUCT_NAME: MuseDock
+        INFOPLIST_FILE: MuseDock/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
