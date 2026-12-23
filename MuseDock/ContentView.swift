@@ -97,7 +97,7 @@ struct ContentView: View {
         }
         .sheet(item: $editing) { item in
             EditSlotView(slot: item, onSave: { saved in
-                store.save(saved)
+                store.save(SlotInfo(id: saved.id, name: saved.name, note: saved.note))
                 editing = nil
             })
         }
