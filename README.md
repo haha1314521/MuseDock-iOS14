@@ -8,7 +8,7 @@ iOS 14/15/16 自带的 WebKit 太旧，Muse 网页版打不开；而 muse-launch
 
 最新版：https://github.com/haha1314521/MuseDock-iOS14/releases/latest
 
-- Muse.ipa — 单 App 多账号版（v2.0.0，基于官方 Reynard 0.26.0 TrollStore 版）
+- Muse.ipa — 单 App 多账号版（v2.0.1，基于官方 Reynard 0.26.0 TrollStore 版）
   - 桌面只出现一个 App 图标，名字叫「Muse多账号」
   - 内置 10 个账号槽位，每个槽位的数据目录互相独立
   - App 里右上角有悬浮按钮「账号 N」，点开账号列表，点一下即切换；左滑可重命名

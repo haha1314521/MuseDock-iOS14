@@ -7,12 +7,33 @@
 //
 // Each account ("slot") gets its own Gecko profile root through MOZ_APP_DATA /
 // MOZ_LOCAL_APP_DATA, plus its own Reynard AppData directory (tabs/history).
-// The active slot is chosen in the in-app account switcher and takes effect
+// The active slot is chosen in the in-app account drawer and takes effect
 // after the app is relaunched.
 
-static NSString * const kMDDomain = @"com.haha1314521.musedock";
 static NSString * const kMDActiveSlotKey = @"musedock.activeSlot";
 static const NSInteger kMDSlotCount = 10;
+
+// Palette aligned with MuseLauncher (dark).
+static UIColor *MDColorHex(uint32_t hex, CGFloat alpha) {
+    return [UIColor colorWithRed:((hex >> 16) & 0xFF) / 255.0
+                           green:((hex >> 8) & 0xFF) / 255.0
+                            blue:(hex & 0xFF) / 255.0
+                           alpha:alpha];
+}
+
+#define MD_BG            0x0D0E11
+#define MD_DRAWER_BG     0x121419
+#define MD_CARD_BG       0x1D1F24
+#define MD_TEXT_PRIMARY  0xE9EBEE
+#define MD_TEXT_MUTED    0x8A9099
+#define MD_TEXT_DIM      0x686E78
+#define MD_ICON_PRIMARY  0xAEB4BD
+#define MD_BLUE          0x3D7FFF
+#define MD_GREEN         0x34C759
+#define MD_LINE          0x23262D
+#define MD_ROW_ACTIVE    0x1B2740
+#define MD_TILE_BG       0x252932
+#define MD_FAB_BG        0x1A1F2A
 
 static NSInteger MDClampSlot(NSInteger slot) {
     if (slot < 1 || slot > kMDSlotCount) {
@@ -28,6 +49,7 @@ static NSInteger MDClampSlot(NSInteger slot) {
 - (NSString *)slotRootPath:(NSInteger)slot;
 - (NSString *)nameForSlot:(NSInteger)slot;
 - (NSString *)noteForSlot:(NSInteger)slot;
+- (NSString *)glyphForSlot:(NSInteger)slot name:(NSString *)name;
 - (void)setName:(NSString *)name forSlot:(NSInteger)slot;
 - (void)setActiveSlot:(NSInteger)slot;
 @end
@@ -84,6 +106,18 @@ static NSInteger MDClampSlot(NSInteger slot) {
     NSString *key = [NSString stringWithFormat:@"musedock.note.%ld", (long)slot];
     NSString *note = [[NSUserDefaults standardUserDefaults] stringForKey:key];
     return note ?: @"";
+}
+
+- (NSString *)glyphForSlot:(NSInteger)slot name:(NSString *)name {
+    NSString *trimmed = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0) {
+        return [NSString stringWithFormat:@"%ld", (long)slot];
+    }
+    if ([trimmed hasPrefix:@"Muse 账号 "]) {
+        return [NSString stringWithFormat:@"%ld", (long)slot];
+    }
+    NSRange range = [trimmed rangeOfComposedCharacterSequenceAtIndex:0];
+    return [trimmed substringWithRange:range];
 }
 
 - (void)setName:(NSString *)name forSlot:(NSInteger)slot {
@@ -181,45 +215,249 @@ static void MDPrepareSlot(NSInteger slot) {
 @implementation MDOverlayWindow
 @end
 
+#pragma mark - Account cell
+
 @interface MDAccountCell : UITableViewCell
+@property (nonatomic, strong) UIView *cardView;
+@property (nonatomic, strong) UIView *avatarView;
+@property (nonatomic, strong) UILabel *avatarLabel;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *subtitleLabel;
+@property (nonatomic, strong) UILabel *badgeLabel;
+@property (nonatomic, strong) UIButton *editButton;
+@property (nonatomic, copy) void (^onEdit)(void);
+- (void)configureWithSlot:(NSInteger)slot name:(NSString *)name note:(NSString *)note active:(BOOL)active glyph:(NSString *)glyph;
 @end
 
 @implementation MDAccountCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    if ((self = [super initWithStyle:style reuseIdentifier:reuseIdentifier])) {
+        self.backgroundColor = MDColorHex(MD_DRAWER_BG, 1.0);
+        self.contentView.backgroundColor = [UIColor clearColor];
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+
+        _cardView = [[UIView alloc] init];
+        _cardView.layer.cornerRadius = 14.0;
+        _cardView.layer.masksToBounds = YES;
+        [self.contentView addSubview:_cardView];
+
+        _avatarView = [[UIView alloc] init];
+        _avatarView.layer.cornerRadius = 11.0;
+        _avatarView.layer.masksToBounds = YES;
+        [_cardView addSubview:_avatarView];
+
+        _avatarLabel = [[UILabel alloc] init];
+        _avatarLabel.textAlignment = NSTextAlignmentCenter;
+        _avatarLabel.font = [UIFont systemFontOfSize:18 weight:UIFontWeightSemibold];
+        [_avatarView addSubview:_avatarLabel];
+
+        _titleLabel = [[UILabel alloc] init];
+        _titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+        _titleLabel.textColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+        _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [_cardView addSubview:_titleLabel];
+
+        _subtitleLabel = [[UILabel alloc] init];
+        _subtitleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
+        _subtitleLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+        _subtitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [_cardView addSubview:_subtitleLabel];
+
+        _badgeLabel = [[UILabel alloc] init];
+        _badgeLabel.text = @"当前";
+        _badgeLabel.textAlignment = NSTextAlignmentCenter;
+        _badgeLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+        _badgeLabel.textColor = MDColorHex(MD_BLUE, 1.0);
+        _badgeLabel.backgroundColor = MDColorHex(MD_BLUE, 0.18);
+        _badgeLabel.layer.cornerRadius = 11.0;
+        _badgeLabel.layer.masksToBounds = YES;
+        [_cardView addSubview:_badgeLabel];
+
+        _editButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        [_editButton setImage:[UIImage systemImageNamed:@"pencil"] forState:UIControlStateNormal];
+        _editButton.tintColor = MDColorHex(MD_ICON_PRIMARY, 1.0);
+        [_editButton addTarget:self action:@selector(editTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_cardView addSubview:_editButton];
+    }
+    return self;
+}
+
+- (void)editTapped {
+    if (self.onEdit) {
+        self.onEdit();
+    }
+}
+
+- (void)configureWithSlot:(NSInteger)slot name:(NSString *)name note:(NSString *)note active:(BOOL)active glyph:(NSString *)glyph {
+    self.avatarLabel.text = glyph;
+    self.titleLabel.text = name;
+    self.subtitleLabel.text = note.length > 0 ? note : @"独立 Gecko 登录环境";
+
+    self.cardView.backgroundColor = active ? MDColorHex(MD_ROW_ACTIVE, 1.0) : MDColorHex(MD_CARD_BG, 1.0);
+    self.cardView.layer.borderWidth = active ? 0.8 : 0.0;
+    self.cardView.layer.borderColor = MDColorHex(MD_BLUE, 0.55).CGColor;
+
+    self.avatarView.backgroundColor = MDColorHex(MD_TILE_BG, 1.0);
+    self.avatarView.layer.borderWidth = active ? 2.0 : 0.8;
+    self.avatarView.layer.borderColor = active ? MDColorHex(MD_BLUE, 1.0).CGColor : MDColorHex(MD_LINE, 1.0).CGColor;
+    self.avatarLabel.textColor = active ? MDColorHex(MD_BLUE, 1.0) : MDColorHex(MD_TEXT_PRIMARY, 1.0);
+    self.badgeLabel.hidden = !active;
+    self.editButton.hidden = NO;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect bounds = self.contentView.bounds;
+    self.cardView.frame = CGRectInset(bounds, 16.0, 5.0);
+    CGRect cardBounds = self.cardView.bounds;
+    CGFloat h = cardBounds.size.height;
+
+    self.avatarView.frame = CGRectMake(14.0, (h - 40.0) / 2.0, 40.0, 40.0);
+    self.avatarLabel.frame = self.avatarView.bounds;
+    self.editButton.frame = CGRectMake(cardBounds.size.width - 12.0 - 30.0, (h - 30.0) / 2.0, 30.0, 30.0);
+
+    CGFloat badgeWidth = 42.0;
+    CGFloat badgeX = CGRectGetMinX(self.editButton.frame) - 6.0 - badgeWidth;
+    self.badgeLabel.frame = CGRectMake(badgeX, (h - 22.0) / 2.0, badgeWidth, 22.0);
+
+    CGFloat textX = CGRectGetMaxX(self.avatarView.frame) + 12.0;
+    CGFloat rightLimit = self.badgeLabel.hidden ? (CGRectGetMinX(self.editButton.frame) - 8.0) : (badgeX - 8.0);
+    CGFloat textWidth = MAX(0.0, rightLimit - textX);
+    self.titleLabel.frame = CGRectMake(textX, h / 2.0 - 21.0, textWidth, 22.0);
+    self.subtitleLabel.frame = CGRectMake(textX, h / 2.0 + 1.0, textWidth, 18.0);
+}
+
 @end
 
-@class MDRootController;
+#pragma mark - Account drawer
 
-@interface MDAccountListController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@interface MDAccountDrawerController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, strong) UIControl *backdrop;
+@property (nonatomic, strong) UIView *panelView;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *subtitleLabel;
+@property (nonatomic, strong) UIButton *closeButton;
+@property (nonatomic, strong) UILabel *sectionLabel;
 @property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, strong) UILabel *footnoteLabel;
+@property (nonatomic, assign) BOOL didAnimateIn;
+@property (nonatomic, assign) BOOL dismissing;
 @end
 
-@implementation MDAccountListController
+@implementation MDAccountDrawerController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Muse 账号";
-    self.view.backgroundColor = [UIColor colorWithRed:0.06 green:0.07 blue:0.13 alpha:1.0];
+    self.view.backgroundColor = [UIColor clearColor];
+    self.modalPresentationStyle = UIModalPresentationOverFullScreen;
 
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
-                                                                                           target:self
-                                                                                           action:@selector(close)];
+    self.backdrop = [[UIControl alloc] initWithFrame:self.view.bounds];
+    self.backdrop.backgroundColor = [UIColor colorWithWhite:0 alpha:0.0];
+    self.backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.backdrop addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.backdrop];
 
-    UITableView *tableView = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
-    tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    tableView.dataSource = self;
-    tableView.delegate = self;
-    tableView.backgroundColor = self.view.backgroundColor;
-    tableView.separatorColor = [UIColor colorWithWhite:1 alpha:0.10];
-    self.tableView = tableView;
-    [self.view addSubview:tableView];
+    self.panelView = [[UIView alloc] initWithFrame:CGRectZero];
+    self.panelView.backgroundColor = MDColorHex(MD_DRAWER_BG, 1.0);
+    self.panelView.layer.borderWidth = 0.5;
+    self.panelView.layer.borderColor = MDColorHex(MD_LINE, 1.0).CGColor;
+    [self.view addSubview:self.panelView];
+
+    self.titleLabel = [[UILabel alloc] init];
+    self.titleLabel.text = @"Muse 多账号";
+    self.titleLabel.font = [UIFont systemFontOfSize:26 weight:UIFontWeightHeavy];
+    self.titleLabel.textColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+    [self.panelView addSubview:self.titleLabel];
+
+    self.subtitleLabel = [[UILabel alloc] init];
+    self.subtitleLabel.text = @"10 个独立 Gecko 环境 · 账号互不串号";
+    self.subtitleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    self.subtitleLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+    [self.panelView addSubview:self.subtitleLabel];
+
+    self.closeButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    [self.closeButton setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
+    self.closeButton.tintColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+    [self.closeButton addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
+    [self.panelView addSubview:self.closeButton];
+
+    self.sectionLabel = [[UILabel alloc] init];
+    self.sectionLabel.text = @"账号列表";
+    self.sectionLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    self.sectionLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+    [self.panelView addSubview:self.sectionLabel];
+
+    self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.tableView.backgroundColor = MDColorHex(MD_DRAWER_BG, 1.0);
+    self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
+    self.tableView.rowHeight = 78.0;
+    self.tableView.dataSource = self;
+    self.tableView.delegate = self;
+    self.tableView.showsVerticalScrollIndicator = YES;
+    self.tableView.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+    self.tableView.contentInset = UIEdgeInsetsMake(4.0, 0, 8.0, 0);
+    [self.panelView addSubview:self.tableView];
+
+    self.footnoteLabel = [[UILabel alloc] init];
+    self.footnoteLabel.text = @"点账号即可切换 · 每个账号独立 Cookie / 登录态\n切换后应用会退出，重新打开桌面图标即生效";
+    self.footnoteLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+    self.footnoteLabel.textColor = MDColorHex(MD_TEXT_DIM, 1.0);
+    self.footnoteLabel.textAlignment = NSTextAlignmentCenter;
+    self.footnoteLabel.numberOfLines = 2;
+    [self.panelView addSubview:self.footnoteLabel];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect bounds = self.view.bounds;
+    self.backdrop.frame = bounds;
+    CGFloat width = MIN(342.0, bounds.size.width - 44.0);
+    self.panelView.frame = CGRectMake(0, 0, width, bounds.size.height);
+
+    UIEdgeInsets safe = UIEdgeInsetsZero;
+    if (@available(iOS 11.0, *)) {
+        safe = self.view.safeAreaInsets;
+    }
+    self.titleLabel.frame = CGRectMake(20.0, safe.top + 18.0, width - 72.0, 32.0);
+    self.subtitleLabel.frame = CGRectMake(20.0, safe.top + 52.0, width - 52.0, 18.0);
+    self.closeButton.frame = CGRectMake(width - 48.0, safe.top + 14.0, 36.0, 36.0);
+    self.sectionLabel.frame = CGRectMake(20.0, safe.top + 88.0, width - 40.0, 18.0);
+
+    CGFloat footnoteHeight = 34.0;
+    CGFloat footnoteY = bounds.size.height - safe.bottom - 12.0 - footnoteHeight;
+    self.footnoteLabel.frame = CGRectMake(16.0, footnoteY, width - 32.0, footnoteHeight);
+    CGFloat tableY = safe.top + 112.0;
+    self.tableView.frame = CGRectMake(0, tableY, width, MAX(0.0, footnoteY - 8.0 - tableY));
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (self.didAnimateIn) {
+        return;
+    }
+    self.didAnimateIn = YES;
+    CGFloat width = self.panelView.bounds.size.width;
+    self.panelView.frame = CGRectMake(-width, 0, width, self.view.bounds.size.height);
+    self.backdrop.backgroundColor = [UIColor colorWithWhite:0 alpha:0.0];
+    [UIView animateWithDuration:0.24 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        self.panelView.frame = CGRectMake(0, 0, width, self.view.bounds.size.height);
+        self.backdrop.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+    } completion:nil];
 }
 
 - (void)close {
-    [self dismissViewControllerAnimated:YES completion:nil];
-}
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 1;
+    if (self.dismissing) {
+        return;
+    }
+    self.dismissing = YES;
+    CGFloat width = self.panelView.bounds.size.width;
+    [UIView animateWithDuration:0.18 delay:0.0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+        self.panelView.frame = CGRectMake(-width, 0, width, self.view.bounds.size.height);
+        self.backdrop.backgroundColor = [UIColor colorWithWhite:0 alpha:0.0];
+    } completion:^(BOOL finished) {
+        [self dismissViewControllerAnimated:NO completion:nil];
+    }];
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -230,44 +468,23 @@ static void MDPrepareSlot(NSInteger slot) {
     static NSString * const reuse = @"MDAccountCell";
     MDAccountCell *cell = [tableView dequeueReusableCellWithIdentifier:reuse];
     if (!cell) {
-        cell = [[MDAccountCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:reuse];
+        cell = [[MDAccountCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:reuse];
     }
     MDStore *store = [MDStore shared];
     NSInteger slot = indexPath.row + 1;
     NSInteger active = store.activeSlot;
-    cell.textLabel.text = [store nameForSlot:slot];
+    NSString *name = [store nameForSlot:slot];
     NSString *note = [store noteForSlot:slot];
-    if (note.length > 0) {
-        cell.detailTextLabel.text = note;
-    } else if (slot == active) {
-        cell.detailTextLabel.text = @"当前账号";
-    } else {
-        cell.detailTextLabel.text = @"独立 Gecko 登录环境";
-    }
-    cell.accessoryType = (slot == active) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
-    cell.textLabel.textColor = [UIColor whiteColor];
-    cell.detailTextLabel.textColor = [UIColor colorWithWhite:1 alpha:0.55];
-    cell.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
-    cell.detailTextLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
-    cell.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
-    cell.tintColor = [UIColor colorWithRed:0.42 green:0.58 blue:0.98 alpha:1.0];
+    NSString *glyph = [store glyphForSlot:slot name:name];
+    [cell configureWithSlot:slot name:name note:note active:(slot == active) glyph:glyph];
+    __weak typeof(self) weakSelf = self;
+    cell.onEdit = ^{
+        [weakSelf promptRenameForSlot:slot];
+    };
     return cell;
 }
 
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return @"每个账号使用独立的 Gecko 数据目录，Cookie / 登录态互不相通。左滑可重命名账号。切换账号后应用会退出，重新点桌面图标打开即进入所选账号。";
-}
-
-- (void)tableView:(UITableView *)tableView willDisplayFooterView:(UIView *)view forSection:(NSInteger)section {
-    if ([view isKindOfClass:[UITableViewHeaderFooterView class]]) {
-        UITableViewHeaderFooterView *footer = (UITableViewHeaderFooterView *)view;
-        footer.textLabel.textColor = [UIColor colorWithWhite:1 alpha:0.45];
-        footer.textLabel.font = [UIFont systemFontOfSize:12];
-    }
-}
-
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSInteger slot = indexPath.row + 1;
     MDStore *store = [MDStore shared];
     if (slot == store.activeSlot) {
@@ -290,21 +507,6 @@ static void MDPrepareSlot(NSInteger slot) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
-    NSInteger slot = indexPath.row + 1;
-    __weak typeof(self) weakSelf = self;
-    UIContextualAction *rename = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
-                                                                         title:@"重命名"
-                                                                       handler:^(UIContextualAction *action, UIView *sourceView, void (^completionHandler)(BOOL)) {
-        completionHandler(YES);
-        [weakSelf promptRenameForSlot:slot];
-    }];
-    rename.backgroundColor = [UIColor colorWithWhite:0.25 alpha:1.0];
-    UISwipeActionsConfiguration *config = [UISwipeActionsConfiguration configurationWithActions:@[rename]];
-    config.performsFirstActionWithFullSwipe = NO;
-    return config;
-}
-
 - (void)promptRenameForSlot:(NSInteger)slot {
     MDStore *store = [MDStore shared];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"重命名账号"
@@ -317,8 +519,9 @@ static void MDPrepareSlot(NSInteger slot) {
     }];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
+    __weak UIAlertController *weakAlert = alert;
     [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        UITextField *field = alert.textFields.firstObject;
+        UITextField *field = weakAlert.textFields.firstObject;
         NSString *name = [field.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         [store setName:name forSlot:slot];
         [weakSelf.tableView reloadData];
@@ -328,10 +531,13 @@ static void MDPrepareSlot(NSInteger slot) {
 
 @end
 
+#pragma mark - Root overlay
+
 static UIViewController *MDTopPresenter(void);
 
 @interface MDRootController : UIViewController
 @property (nonatomic, strong) UIButton *pillButton;
+@property (nonatomic, strong) UILabel *pillAvatarLabel;
 @property (nonatomic, assign) CGPoint panStartCenter;
 @end
 
@@ -343,17 +549,36 @@ static UIViewController *MDTopPresenter(void);
     self.view.backgroundColor = [UIColor clearColor];
     self.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 
+    MDStore *store = [MDStore shared];
+    NSInteger slot = store.activeSlot;
+    NSString *name = [store nameForSlot:slot];
+
     UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
-    button.frame = CGRectMake(0, 0, 86, 36);
-    button.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.88];
-    button.layer.cornerRadius = 18;
-    button.layer.borderWidth = 0.5;
-    button.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.28].CGColor;
+    button.frame = CGRectMake(0, 0, 112, 42);
+    button.backgroundColor = MDColorHex(MD_FAB_BG, 0.94);
+    button.layer.cornerRadius = 14.0;
+    button.layer.borderWidth = 0.8;
+    button.layer.borderColor = MDColorHex(MD_BLUE, 0.45).CGColor;
     button.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [button setTitle:[NSString stringWithFormat:@"账号 %ld", (long)[MDStore shared].activeSlot] forState:UIControlStateNormal];
+    [button setTitleColor:MDColorHex(MD_TEXT_PRIMARY, 1.0) forState:UIControlStateNormal];
+    [button setTitle:[NSString stringWithFormat:@"账号 %ld", (long)slot] forState:UIControlStateNormal];
+    button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    button.contentEdgeInsets = UIEdgeInsetsMake(0, 46.0, 0, 8.0);
     button.accessibilityLabel = @"切换 Muse 账号";
     [button addTarget:self action:@selector(openAccounts) forControlEvents:UIControlEventTouchUpInside];
+
+    UILabel *avatar = [[UILabel alloc] initWithFrame:CGRectMake(7.0, 7.0, 28.0, 28.0)];
+    avatar.backgroundColor = MDColorHex(MD_TILE_BG, 1.0);
+    avatar.layer.cornerRadius = 8.0;
+    avatar.layer.masksToBounds = YES;
+    avatar.textAlignment = NSTextAlignmentCenter;
+    avatar.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+    avatar.textColor = MDColorHex(MD_BLUE, 1.0);
+    avatar.text = [store glyphForSlot:slot name:name];
+    avatar.userInteractionEnabled = NO;
+    [button addSubview:avatar];
+    self.pillAvatarLabel = avatar;
+
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
     [button addGestureRecognizer:pan];
     self.pillButton = button;
@@ -381,8 +606,8 @@ static UIViewController *MDTopPresenter(void);
         if (@available(iOS 11.0, *)) {
             inset = self.view.safeAreaInsets;
         }
-        center = CGPointMake(self.view.bounds.size.width - inset.right - 16 - button.bounds.size.width / 2.0,
-                             inset.top + 54 + button.bounds.size.height / 2.0);
+        center = CGPointMake(self.view.bounds.size.width - inset.right - 12.0 - button.bounds.size.width / 2.0,
+                             inset.top + 56.0 + button.bounds.size.height / 2.0);
     }
     button.center = [self clampedPillCenter:center];
 }
@@ -396,10 +621,10 @@ static UIViewController *MDTopPresenter(void);
     if (@available(iOS 11.0, *)) {
         inset = self.view.safeAreaInsets;
     }
-    CGFloat minX = inset.left + halfW + 4;
-    CGFloat maxX = self.view.bounds.size.width - inset.right - halfW - 4;
-    CGFloat minY = inset.top + halfH + 4;
-    CGFloat maxY = self.view.bounds.size.height - inset.bottom - halfH - 4;
+    CGFloat minX = inset.left + halfW + 4.0;
+    CGFloat maxX = self.view.bounds.size.width - inset.right - halfW - 4.0;
+    CGFloat minY = inset.top + halfH + 4.0;
+    CGFloat maxY = self.view.bounds.size.height - inset.bottom - halfH - 4.0;
     if (maxX < minX) maxX = minX;
     if (maxY < minY) maxY = minY;
     center.x = MIN(MAX(center.x, minX), maxX);
@@ -428,19 +653,10 @@ static UIViewController *MDTopPresenter(void);
     if (!presenter || presenter.presentedViewController) {
         return;
     }
-    MDAccountListController *list = [[MDAccountListController alloc] init];
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:list];
-    nav.modalPresentationStyle = UIModalPresentationPageSheet;
-    if (@available(iOS 13.0, *)) {
-        UINavigationBarAppearance *appearance = [[UINavigationBarAppearance alloc] init];
-        [appearance configureWithOpaqueBackground];
-        appearance.backgroundColor = [UIColor colorWithRed:0.08 green:0.09 blue:0.15 alpha:1.0];
-        appearance.titleTextAttributes = @{NSForegroundColorAttributeName: [UIColor whiteColor]};
-        nav.navigationBar.standardAppearance = appearance;
-        nav.navigationBar.scrollEdgeAppearance = appearance;
-        nav.navigationBar.tintColor = [UIColor whiteColor];
-    }
-    [presenter presentViewController:nav animated:YES completion:nil];
+    MDAccountDrawerController *drawer = [[MDAccountDrawerController alloc] init];
+    drawer.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    drawer.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    [presenter presentViewController:drawer animated:NO completion:nil];
 }
 
 @end
