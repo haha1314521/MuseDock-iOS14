@@ -4,6 +4,9 @@
 #import <unistd.h>
 #import <math.h>
 #import <dlfcn.h>
+#import <spawn.h>
+#import <stdlib.h>
+#import <crt_externs.h>
 #import "muse_proxy.h"
 #import "muse_usage.h"
 #import "muse_fullscreen.h"
@@ -40,7 +43,7 @@ static UIColor *MDColorHex(uint32_t hex, CGFloat alpha) {
 #define MD_TILE_BG       0x252932
 #define MD_FAB_BG        0x1A1F2A
 
-static void MDRelaunchApplication(void) {
+static BOOL MDLaunchSelfViaWorkspace(void) {
     NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier];
     Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
     if (!workspaceClass) {
@@ -76,9 +79,38 @@ static void MDRelaunchApplication(void) {
             MDLaunchFn launch = (MDLaunchFn)dlsym(sbs, "SBSLaunchApplicationWithIdentifier");
             if (launch) {
                 launch((__bridge CFStringRef)bundleID, false);
+                requested = YES;
             }
         }
     }
+    return requested;
+}
+
+// Runs in the short-lived child process spawned from the same executable:
+// wait for the parent to finish exiting, ask LaunchServices/SpringBoard to
+// launch the app again, then leave. This avoids the "call open while still
+// foreground then exit" race that leaves the user on the home screen.
+static void MDRelaunchHelperRun(void) {
+    usleep(1100000);
+    MDLaunchSelfViaWorkspace();
+    usleep(700000);
+    _exit(0);
+}
+
+static void MDRelaunchApplication(void) {
+    NSString *executable = [[NSBundle mainBundle] executablePath];
+    if (executable.length > 0) {
+        setenv("MUSEDOCK_RELAUNCHER", "1", 1);
+        char **envp = *_NSGetEnviron();
+        char *const argv[] = {(char *)executable.fileSystemRepresentation, NULL};
+        pid_t pid = 0;
+        int rc = posix_spawn(&pid, executable.fileSystemRepresentation, NULL, NULL, argv, envp);
+        unsetenv("MUSEDOCK_RELAUNCHER");
+        if (rc == 0) {
+            exit(0);
+        }
+    }
+    MDLaunchSelfViaWorkspace();
     exit(0);
 }
 
@@ -2730,6 +2762,7 @@ static UIViewController *MDTopPresenter(void) {
 }
 
 static BOOL gMDBootstrapURLLaunched = NO;
+static CFAbsoluteTime gMDBootstrapBaseline = 0;
 
 static UIViewController *MDFindBrowserViewControllerForLoad(UIViewController *vc) {
     if (!vc) {
@@ -2747,15 +2780,7 @@ static UIViewController *MDFindBrowserViewControllerForLoad(UIViewController *vc
     return nil;
 }
 
-static void MDAttemptInitialMuseTab(NSInteger attempt) {
-    NSInteger slot = [MDStore shared].activeSlot;
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSString *key = [NSString stringWithFormat:@"musedock.openedMuse.%ld", (long)slot];
-    if ([defaults boolForKey:key]) {
-        gMDBootstrapURLLaunched = NO;
-        return;
-    }
-    UIViewController *browserVC = nil;
+static UIViewController *MDCurrentBrowserViewControllerForLoad(void) {
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) {
             continue;
@@ -2764,20 +2789,69 @@ static void MDAttemptInitialMuseTab(NSInteger attempt) {
             if (window.hidden || window.windowLevel > UIWindowLevelNormal) {
                 continue;
             }
-            browserVC = MDFindBrowserViewControllerForLoad(window.rootViewController);
+            UIViewController *browserVC = MDFindBrowserViewControllerForLoad(window.rootViewController);
             if (browserVC) {
-                break;
+                return browserVC;
             }
         }
-        if (browserVC) {
-            break;
-        }
     }
+    return nil;
+}
+
+static void MDWaitForMusePageAfterTrigger(NSInteger attempt, NSInteger ticks);
+static void MDTryTriggerMuseTab(NSInteger attempt, NSInteger readyPolls);
+
+static void MDWaitForMusePageAfterTrigger(NSInteger attempt, NSInteger ticks) {
+    NSInteger slot = [MDStore shared].activeSlot;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *key = [NSString stringWithFormat:@"musedock.pageOpened.%ld", (long)slot];
+    if ([defaults boolForKey:key]) {
+        gMDBootstrapURLLaunched = NO;
+        return;
+    }
+    if (MDLastPageHeartbeatTime() > gMDBootstrapBaseline) {
+        [defaults setBool:YES forKey:key];
+        [defaults synchronize];
+        gMDBootstrapURLLaunched = NO;
+        return;
+    }
+    if (ticks < 20) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            MDWaitForMusePageAfterTrigger(attempt, ticks + 1);
+        });
+        return;
+    }
+    if (attempt < 2) {
+        MDTryTriggerMuseTab(attempt + 1, 0);
+        return;
+    }
+    gMDBootstrapURLLaunched = NO;
+}
+
+static void MDTryTriggerMuseTab(NSInteger attempt, NSInteger readyPolls) {
+    NSInteger slot = [MDStore shared].activeSlot;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *key = [NSString stringWithFormat:@"musedock.pageOpened.%ld", (long)slot];
+    if ([defaults boolForKey:key]) {
+        gMDBootstrapURLLaunched = NO;
+        return;
+    }
+    if (MDLastPageHeartbeatTime() > gMDBootstrapBaseline) {
+        [defaults setBool:YES forKey:key];
+        [defaults synchronize];
+        gMDBootstrapURLLaunched = NO;
+        return;
+    }
+    if (attempt > 2) {
+        gMDBootstrapURLLaunched = NO;
+        return;
+    }
+    UIViewController *browserVC = MDCurrentBrowserViewControllerForLoad();
     SEL selector = NSSelectorFromString(@"newTabKeyCommand:");
     if (!browserVC || browserVC.presentedViewController || ![browserVC respondsToSelector:selector]) {
-        if (attempt < 30) {
+        if (readyPolls < 35) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                MDAttemptInitialMuseTab(attempt + 1);
+                MDTryTriggerMuseTab(attempt, readyPolls + 1);
             });
         } else {
             gMDBootstrapURLLaunched = NO;
@@ -2789,32 +2863,31 @@ static void MDAttemptInitialMuseTab(NSInteger attempt) {
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
     [(id)browserVC performSelector:selector withObject:command];
 #pragma clang diagnostic pop
-    [defaults setBool:YES forKey:key];
-    [defaults synchronize];
-    gMDBootstrapURLLaunched = NO;
+    // Only consider this account bootstrapped once a real page (content script)
+    // has polled the control server; otherwise retry the new-tab command.
+    MDWaitForMusePageAfterTrigger(attempt, 0);
 }
 
-// First launch of an account: Reynard's initial tab is a blank page and ignores
-// the custom new-tab URL, which looked like a black screen with the chrome
-// hidden. Trigger Reynard's own New Tab command (customURL = https://muse.ai/)
-// directly instead of reynard:// URLs, which can be hijacked by the official
-// Reynard browser if it is also installed.
+// First launch of an account: Reynard's initial tab is blank and ignores the
+// custom new-tab URL, which looked like a black screen with the chrome hidden.
+// Trigger Reynard's own New Tab command (customURL = https://muse.ai/) and
+// verify a real page heartbeat before marking this account bootstrapped.
 static void MDScheduleInitialURL(void) {
     if (gMDBootstrapURLLaunched) {
         return;
     }
     NSInteger slot = [MDStore shared].activeSlot;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSString *key = [NSString stringWithFormat:@"musedock.openedMuse.%ld", (long)slot];
+    NSString *key = [NSString stringWithFormat:@"musedock.pageOpened.%ld", (long)slot];
     if ([defaults boolForKey:key]) {
         return;
     }
     gMDBootstrapURLLaunched = YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        MDAttemptInitialMuseTab(0);
+    gMDBootstrapBaseline = CFAbsoluteTimeGetCurrent();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        MDTryTriggerMuseTab(0, 0);
     });
 }
-
 static void MDInstallOverlay(void) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -2854,6 +2927,9 @@ static void MDInstallOverlay(void) {
 __attribute__((constructor))
 static void MDInit(void) {
     @autoreleasepool {
+        if (getenv("MUSEDOCK_RELAUNCHER") != NULL) {
+            MDRelaunchHelperRun();
+        }
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
         [defaults setObject:@"lastTab" forKey:@"default.HomepageSettings.openingScreen"];
         [defaults setObject:@"customURL" forKey:@"default.NewTabSettings.newTabDisplayOption"];

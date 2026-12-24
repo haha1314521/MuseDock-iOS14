@@ -66,7 +66,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.2
+          tag_name: v3.0.3
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -83,6 +83,7 @@ jobs:
             - v3.0.0 仿照 MuseLauncher 重做界面和功能：顶部悬浮胶囊账号栏（圆形头像 + 额度进度环 + 当前高亮/在线圆点 + 新增 + 设置）；点头像切换、点当前或长按编辑；编辑页支持相册头像 / 名称 / 头像环颜色 / 删除账号；设置页含外观模式（跟随系统/浅色/深色，页面实时切换）、账号列表（左滑清缓存/删除）、代理配置、清除全部缓存（退出后清网页缓存并统计大小）；同时加入登录页「继续」按钮修复、长按选字与屏蔽网页自定义长按菜单。
             - v3.0.1 修复首次进入账号仍黑屏 / 跳到旧 Reynard：不再用 reynard:// 链接，改为直接触发 Reynard 自己的新建标签命令，按自定义新标签地址打开 https://muse.ai/（未登录进登录页）。
             - v3.0.2 新增/切换账号、保存代理、清理缓存后自动重新打开 App（LSApplicationWorkspace / SpringBoardServices 拉起，不再停在桌面）；新增账号后重新打开即进入新账号并打开 Muse。
+            - v3.0.3 自动重开改为先派生一个同程序短命子进程，等主进程退出后再由子进程拉起自身（解决直接调用后立刻退出仍停在桌面）；首次进入账号改为监听真实页面心跳，未加载到页面会在 1.2s 后新建标签重试（最多 3 次，每次等 8s），新账号也能进入 Muse/登录页。
 
             安装：TrollStore 安装 Muse.ipa（可直接覆盖旧版 MuseDock 面板；旧的 Muse1~10 分身可以自行卸载）。
           files: |

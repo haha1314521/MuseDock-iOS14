@@ -12,6 +12,9 @@ void MDUsageStart(NSInteger activeSlot);
 // the page script to pick up through the loopback control server.
 void MDQueueNavigationCommand(NSString *action);
 
+// Timestamp (CFAbsoluteTime) of the latest /state poll from a loaded page.
+double MDLastPageHeartbeatTime(void);
+
 // Cached values persisted in NSUserDefaults for each slot.
 double MDUsagePercentForSlot(NSInteger slot, BOOL * _Nullable hasValue);
 BOOL MDUsageOnlineForSlot(NSInteger slot, BOOL * _Nullable hasValue);

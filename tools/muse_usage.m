@@ -27,6 +27,11 @@ static NSLock *MDCommandLock(void) {
 }
 
 static NSString *gMDPendingCommand = nil;
+static volatile double gMDLastPageHeartbeat = 0.0;
+
+double MDLastPageHeartbeatTime(void) {
+    return gMDLastPageHeartbeat;
+}
 
 void MDQueueNavigationCommand(NSString *action) {
     if (action.length == 0) {
@@ -176,6 +181,7 @@ static void MDHandleControlClient(int fd) {
                 body = @"";
             }
         } else if ([path isEqualToString:@"/state"]) {
+            gMDLastPageHeartbeat = CFAbsoluteTimeGetCurrent();
             NSString *appearance = [[NSUserDefaults standardUserDefaults] stringForKey:@"musedock.appearance"];
             if (![appearance isEqualToString:@"light"] && ![appearance isEqualToString:@"dark"]) {
                 appearance = @"system";
