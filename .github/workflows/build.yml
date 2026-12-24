@@ -45,7 +45,7 @@ jobs:
           xcrun --sdk iphoneos clang \
             -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" \
             -dynamiclib -fobjc-arc -O2 \
-            -framework Foundation -framework UIKit -framework CoreGraphics -framework Security \
+            -framework Foundation -framework UIKit -framework CoreGraphics -framework Security -framework QuartzCore \
             tools/muse_dock.m tools/muse_proxy.m tools/muse_usage.m tools/muse_fullscreen.m tools/muse_gestures.m -o dist/libMuseDock.dylib
           ldid -S dist/libMuseDock.dylib
           ls -lh dist/libMuseDock.dylib
@@ -80,7 +80,7 @@ jobs:
             - v2.3.0 隐藏 Reynard 浏览器工具栏/地址栏/标签栏，网页铺满全屏（更像独立多开 App）：仍保留网页内滑动返回和右上角「账号 N」悬浮按钮 / 账号抽屉 / 代理与额度显示。
             - v2.4.0 新增前进/刷新快捷手势：双指轻点刷新、双指右滑前进、双指左滑后退；触发后顶部有短暂提示并带轻触觉反馈。
             - v2.5.0 修复首次打开黑屏：首次进入账号自动打开 https://muse.ai/（未登录会跳到登录页）。账号默认只有账号 1，底部新增「新增账号」可创建独立账号环境并切换（最多 10 个）。
-            - v3.0.0 仿照 MuseLauncher 重做界面：顶部悬浮胶囊账号栏，横向排列圆形头像 + 额度进度环（当前账号高亮/在线圆点）+「新增」+「设置」；点头像切换，点当前头像或长按编辑账号；编辑页支持选相册头像、名称、头像环颜色、删除账号；设置页统一管理代理配置与账号列表（左滑删除、新增、编辑）。
+            - v3.0.0 仿照 MuseLauncher 重做界面和功能：顶部悬浮胶囊账号栏（圆形头像 + 额度进度环 + 当前高亮/在线圆点 + 新增 + 设置）；点头像切换、点当前或长按编辑；编辑页支持相册头像 / 名称 / 头像环颜色 / 删除账号；设置页含外观模式（跟随系统/浅色/深色，页面实时切换）、账号列表（左滑清缓存/删除）、代理配置、清除全部缓存（退出后清网页缓存并统计大小）；同时加入登录页「继续」按钮修复、长按选字与屏蔽网页自定义长按菜单。
 
             安装：TrollStore 安装 Muse.ipa（可直接覆盖旧版 MuseDock 面板；旧的 Muse1~10 分身可以自行卸载）。
           files: |

@@ -22,7 +22,7 @@
     var i = 0;
     function tryNext() {
       if (i >= PORTS.length) return Promise.resolve(null);
-      var url = 'http://127.0.0.1:' + PORTS[i] + '/command';
+      var url = 'http://127.0.0.1:' + PORTS[i] + '/state';
       i++;
       return fetch(url, { method: 'GET', cache: 'no-store' })
         .then(function (resp) {
@@ -30,7 +30,11 @@
           if (!resp.ok) return null;
           return resp.text().then(function (t) {
             t = (t || '').trim();
-            return t ? { action: t } : null;
+            if (!t) return null;
+            var idx = t.indexOf('|');
+            var appearance = idx >= 0 ? t.slice(0, idx) : t;
+            var action = idx >= 0 ? t.slice(idx + 1) : '';
+            return { appearance: appearance, action: action };
           });
         })
         .catch(function () { return tryNext(); });

@@ -175,6 +175,15 @@ static void MDHandleControlClient(int fd) {
                 statusReason = @"No Content";
                 body = @"";
             }
+        } else if ([path isEqualToString:@"/state"]) {
+            NSString *appearance = [[NSUserDefaults standardUserDefaults] stringForKey:@"musedock.appearance"];
+            if (![appearance isEqualToString:@"light"] && ![appearance isEqualToString:@"dark"]) {
+                appearance = @"system";
+            }
+            NSString *command = MDTakePendingCommand();
+            statusCode = 200;
+            statusReason = @"OK";
+            body = [NSString stringWithFormat:@"%@|%@", appearance, command ?: @""];
         }
     }
 

@@ -39,6 +39,24 @@ static UIColor *MDColorHex(uint32_t hex, CGFloat alpha) {
 #define MD_TILE_BG       0x252932
 #define MD_FAB_BG        0x1A1F2A
 
+static void MDApplyStoredAppearance(void) {
+    NSString *mode = [[NSUserDefaults standardUserDefaults] stringForKey:@"musedock.appearance"];
+    UIUserInterfaceStyle style = UIUserInterfaceStyleUnspecified;
+    if ([mode isEqualToString:@"light"]) {
+        style = UIUserInterfaceStyleLight;
+    } else if ([mode isEqualToString:@"dark"]) {
+        style = UIUserInterfaceStyleDark;
+    }
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            window.overrideUserInterfaceStyle = style;
+        }
+    }
+}
+
 static UIColor *MDColorFromHexString(NSString *hex, CGFloat alpha) {
     NSString *clean = [[(hex ?: @"") stringByReplacingOccurrencesOfString:@"#" withString:@""] uppercaseString];
     unsigned int value = 0x3D7FFF;
@@ -79,6 +97,12 @@ static NSInteger MDClampSlot(NSInteger slot) {
 - (NSString *)avatarPathForSlot:(NSInteger)slot;
 - (nullable UIImage *)avatarImageForSlot:(NSInteger)slot;
 - (void)saveAvatarImage:(nullable UIImage *)image forSlot:(NSInteger)slot;
+- (NSString *)appearanceMode;
+- (void)setAppearanceMode:(NSString *)mode;
+- (void)clearCacheForSlot:(NSInteger)slot;
+- (void)scheduleClearAllCaches;
+- (void)applyPendingCacheClearForSlot:(NSInteger)slot;
+- (unsigned long long)totalCacheBytes;
 - (void)removeSlot:(NSInteger)slot;
 - (void)setActiveSlot:(NSInteger)slot;
 @end
@@ -254,7 +278,7 @@ static NSInteger MDClampSlot(NSInteger slot) {
     CGFloat side = MIN(image.size.width, image.size.height);
     CGRect crop = CGRectMake((image.size.width - side) / 2.0, (image.size.height - side) / 2.0, side, side);
     UIImage *squared = image;
-    if (side > 0 && CGImageCreateWithImageInRect(image.CGImage, crop)) {
+    if (side > 0 && image.CGImage) {
         CGImageRef cg = CGImageCreateWithImageInRect(image.CGImage, crop);
         if (cg) {
             squared = [UIImage imageWithCGImage:cg scale:image.scale orientation:image.imageOrientation];
@@ -263,6 +287,105 @@ static NSInteger MDClampSlot(NSInteger slot) {
     }
     NSData *data = UIImageJPEGRepresentation(squared, 0.85);
     [data writeToFile:path atomically:YES];
+}
+
+- (NSString *)appearanceMode {
+    NSString *mode = [[NSUserDefaults standardUserDefaults] stringForKey:@"musedock.appearance"];
+    if ([mode isEqualToString:@"light"] || [mode isEqualToString:@"dark"]) {
+        return mode;
+    }
+    return @"system";
+}
+
+- (void)setAppearanceMode:(NSString *)mode {
+    NSString *clean = [mode isEqualToString:@"light"] || [mode isEqualToString:@"dark"] ? mode : @"system";
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setObject:clean forKey:@"musedock.appearance"];
+    [defaults synchronize];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"MuseDockAppearanceDidChange" object:nil];
+}
+
+- (unsigned long long)cacheBytesForSlot:(NSInteger)slot {
+    NSString *root = [self slotRootPath:slot];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSSet<NSString *> *cacheNames = [NSSet setWithArray:@[@"cache2", @"startupCache", @"shader-cache",
+                                                          @"media-cache", @"safebrowsing", @"thumbnails"]];
+    unsigned long long total = 0;
+    NSDirectoryEnumerator<NSString *> *enumerator = [fm enumeratorAtPath:root];
+    for (NSString *relative in enumerator) {
+        NSString *full = [root stringByAppendingPathComponent:relative];
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:full isDirectory:&isDir] && isDir && [cacheNames containsObject:full.lastPathComponent]) {
+            NSDirectoryEnumerator<NSString *> *sub = [fm enumeratorAtPath:full];
+            for (NSString *subRelative in sub) {
+                NSString *subFull = [full stringByAppendingPathComponent:subRelative];
+                NSNumber *size = [[fm attributesOfItemAtPath:subFull error:nil] objectForKey:NSFileSize];
+                total += size.unsignedLongLongValue;
+            }
+            [enumerator skipDescendants];
+        }
+    }
+    return total;
+}
+
+- (unsigned long long)totalCacheBytes {
+    unsigned long long total = 0;
+    for (NSNumber *number in [self slotIDs]) {
+        total += [self cacheBytesForSlot:number.integerValue];
+    }
+    return total;
+}
+
+- (void)clearCacheDirsForSlot:(NSInteger)slot {
+    NSString *root = [self slotRootPath:slot];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSSet<NSString *> *cacheNames = [NSSet setWithArray:@[@"cache2", @"startupCache", @"shader-cache",
+                                                          @"media-cache", @"safebrowsing", @"thumbnails"]];
+    NSDirectoryEnumerator<NSString *> *enumerator = [fm enumeratorAtPath:root];
+    for (NSString *relative in enumerator) {
+        NSString *full = [root stringByAppendingPathComponent:relative];
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:full isDirectory:&isDir] && isDir && [cacheNames containsObject:full.lastPathComponent]) {
+            [fm removeItemAtPath:full error:nil];
+            [enumerator skipDescendants];
+        }
+    }
+}
+
+- (void)clearCacheForSlot:(NSInteger)slot {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *key = [NSString stringWithFormat:@"musedock.clearCacheOnLaunch.%ld", (long)slot];
+    if (slot == [self activeSlot]) {
+        [defaults setBool:YES forKey:key];
+        [defaults synchronize];
+        return;
+    }
+    [self clearCacheDirsForSlot:slot];
+}
+
+- (void)scheduleClearAllCaches {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    for (NSNumber *number in [self slotIDs]) {
+        NSInteger slot = number.integerValue;
+        if (slot == [self activeSlot]) {
+            NSString *key = [NSString stringWithFormat:@"musedock.clearCacheOnLaunch.%ld", (long)slot];
+            [defaults setBool:YES forKey:key];
+        } else {
+            [self clearCacheDirsForSlot:slot];
+        }
+    }
+    [defaults synchronize];
+}
+
+- (void)applyPendingCacheClearForSlot:(NSInteger)slot {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *key = [NSString stringWithFormat:@"musedock.clearCacheOnLaunch.%ld", (long)slot];
+    if (![defaults boolForKey:key]) {
+        return;
+    }
+    [defaults removeObjectForKey:key];
+    [defaults synchronize];
+    [self clearCacheDirsForSlot:slot];
 }
 
 - (void)removeSlot:(NSInteger)slot {
@@ -324,6 +447,8 @@ static void MDPrepareSlot(NSInteger slot) {
     MDEnsureDirectory(dataDir);
     MDEnsureDirectory(localDir);
     MDEnsureDirectory(slotAppData);
+    // Apply a deferred cache cleanup before Gecko opens this profile.
+    [store applyPendingCacheClearForSlot:slot];
 
     // Per-slot Reynard AppData via a stable symlink at Application Support/AppData.
     NSString *appDataLink = [appSupport stringByAppendingPathComponent:@"AppData"];
@@ -1767,6 +1892,8 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
 
 @interface MDSettingsViewController ()
 @property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, copy) NSString *cacheSizeText;
+@property (nonatomic, assign) BOOL loadingCacheSize;
 @end
 
 @implementation MDSettingsViewController
@@ -1780,6 +1907,7 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
                                                                              target:self
                                                                              action:@selector(doneTapped)];
     self.navigationItem.rightBarButtonItem.tintColor = MDColorHex(MD_BLUE, 1.0);
+    self.cacheSizeText = @"计算中…";
 
     UITableView *tableView = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
     tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -1800,6 +1928,31 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self.tableView reloadData];
+    [self refreshCacheSize];
+}
+
+- (void)refreshCacheSize {
+    if (self.loadingCacheSize) {
+        return;
+    }
+    self.loadingCacheSize = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        unsigned long long bytes = [[MDStore shared] totalCacheBytes];
+        NSString *text = nil;
+        if (bytes >= 1024ULL * 1024ULL) {
+            text = [NSString stringWithFormat:@"%.1f MB", (double)bytes / (1024.0 * 1024.0)];
+        } else {
+            text = [NSString stringWithFormat:@"%.0f KB", (double)bytes / 1024.0];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            weakSelf.loadingCacheSize = NO;
+            weakSelf.cacheSizeText = text;
+            if (weakSelf.isViewLoaded) {
+                [weakSelf.tableView reloadData];
+            }
+        });
+    });
 }
 
 - (void)reloadSettings {
@@ -1815,26 +1968,37 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 2;
+    return 4;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) {
-        return 1;
+    if (section == 1) {
+        MDStore *store = [MDStore shared];
+        return (NSInteger)store.slotIDs.count + (store.canAddSlot ? 1 : 0);
     }
-    MDStore *store = [MDStore shared];
-    return (NSInteger)store.slotIDs.count + (store.canAddSlot ? 1 : 0);
+    return 1;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return section == 0 ? @"代理" : @"账号";
+    switch (section) {
+        case 0: return @"外观";
+        case 1: return @"账号";
+        case 2: return @"代理";
+        default: return @"缓存";
+    }
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) {
-        return @"代理只对 App 内网页生效，保存后需退出并重新打开应用才会生效。";
+    switch (section) {
+        case 0:
+            return @"选择 App 内网页的浅色 / 深色外观，切换到前台后自动生效。";
+        case 1:
+            return @"每个账号使用独立的 Gecko 数据目录，登录态与 Cookie 互不相通；点账号可编辑头像、名称和颜色，左滑可清缓存或删除。";
+        case 2:
+            return @"代理只对 App 内网页生效，保存后需退出并重新打开应用才会生效。";
+        default:
+            return @"只清网页缓存，保留登录态和聊天数据。大小为近似统计。当前账号的清理会在重新打开应用时执行。";
     }
-    return @"每个账号使用独立的 Gecko 数据目录，登录态与 Cookie 互不相通；点账号可编辑头像、名称和颜色，左滑可删除。";
 }
 
 - (void)tableView:(UITableView *)tableView willDisplayFooterView:(UIView *)view forSection:(NSInteger)section {
@@ -1855,9 +2019,42 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
     return 58.0;
 }
 
+- (void)appearanceChanged:(UISegmentedControl *)sender {
+    NSArray<NSString *> *modes = @[@"system", @"light", @"dark"];
+    if (sender.selectedSegmentIndex < 0 || sender.selectedSegmentIndex >= (NSInteger)modes.count) {
+        return;
+    }
+    [[MDStore shared] setAppearanceMode:modes[sender.selectedSegmentIndex]];
+    MDApplyStoredAppearance();
+}
+
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     MDStore *store = [MDStore shared];
     if (indexPath.section == 0) {
+        static NSString * const appearanceReuse = @"MDAppearanceRow";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:appearanceReuse];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:appearanceReuse];
+            cell.backgroundColor = MDColorHex(MD_CARD_BG, 1.0);
+            cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+            cell.textLabel.textColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            UISegmentedControl *segmented = [[UISegmentedControl alloc] initWithItems:@[@"跟随系统", @"浅色", @"深色"]];
+            segmented.frame = CGRectMake(0, 0, 186.0, 32.0);
+            segmented.selectedSegmentTintColor = MDColorHex(MD_BLUE, 1.0);
+            [segmented setTitleTextAttributes:@{NSForegroundColorAttributeName: MDColorHex(MD_TEXT_MUTED, 1.0)} forState:UIControlStateNormal];
+            [segmented setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor]} forState:UIControlStateSelected];
+            [segmented addTarget:self action:@selector(appearanceChanged:) forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = segmented;
+        }
+        cell.textLabel.text = @"外观模式";
+        UISegmentedControl *segmented = (UISegmentedControl *)cell.accessoryView;
+        NSString *mode = [store appearanceMode];
+        segmented.selectedSegmentIndex = [mode isEqualToString:@"light"] ? 1 : ([mode isEqualToString:@"dark"] ? 2 : 0);
+        return cell;
+    }
+
+    if (indexPath.section == 2) {
         static NSString * const proxyReuse = @"MDProxyRow";
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:proxyReuse];
         if (!cell) {
@@ -1887,6 +2084,23 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
         }
         cell.detailTextLabel.text = detail;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+
+    if (indexPath.section == 3) {
+        static NSString * const cacheReuse = @"MDCacheRow";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cacheReuse];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cacheReuse];
+            cell.backgroundColor = MDColorHex(MD_CARD_BG, 1.0);
+            cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+            cell.textLabel.textColor = MDColorHex(MD_BLUE, 1.0);
+            cell.detailTextLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+            cell.detailTextLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+            cell.accessoryType = UITableViewCellAccessoryNone;
+        }
+        cell.textLabel.text = @"清理全部缓存";
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"当前约 %@ · 退出后清理，保留登录态", self.cacheSizeText ?: @"计算中…"];
         return cell;
     }
 
@@ -1922,8 +2136,15 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == 0) {
+        return;
+    }
+    if (indexPath.section == 2) {
         MDProxySettingsViewController *proxy = [[MDProxySettingsViewController alloc] init];
         [self.navigationController pushViewController:proxy animated:YES];
+        return;
+    }
+    if (indexPath.section == 3) {
+        [self confirmClearAllCaches];
         return;
     }
     NSArray<NSNumber *> *slots = [[MDStore shared] slotIDs];
@@ -1951,7 +2172,54 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
         completionHandler(YES);
         [self confirmDeleteSlot:slot];
     }];
-    return [UISwipeActionsConfiguration configurationWithActions:@[deleteAction]];
+    UIContextualAction *cacheAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
+                                                                              title:@"清缓存"
+                                                                            handler:^(UIContextualAction *action, UIView *sourceView, void (^completionHandler)(BOOL)) {
+        completionHandler(YES);
+        [self clearCacheForSlot:slot];
+    }];
+    cacheAction.backgroundColor = MDColorHex(0x3A3F4A, 1.0);
+    return [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, cacheAction]];
+}
+
+- (void)clearCacheForSlot:(NSInteger)slot {
+    MDStore *store = [MDStore shared];
+    NSString *name = [store nameForSlot:slot];
+    if (slot == [store activeSlot]) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"清理当前账号缓存"
+                                                                       message:@"当前账号正在运行，需要退出应用；重新打开后会自动清理网页缓存（保留登录态和聊天数据）。"
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"退出并清理" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+            [store clearCacheForSlot:slot];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                exit(0);
+            });
+        }]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    [store clearCacheForSlot:slot];
+    [self refreshCacheSize];
+    UIAlertController *done = [UIAlertController alertControllerWithTitle:@"缓存已清理"
+                                                                  message:[NSString stringWithFormat:@"已清理「%@」的网页缓存，登录态保持不变。", name]
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+    [done addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:done animated:YES completion:nil];
+}
+
+- (void)confirmClearAllCaches {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"清理全部缓存"
+                                                                   message:@"将清理所有账号的网页缓存（保留登录态和聊天数据）。当前账号会在退出后重新打开时清理，应用随后退出。"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"清理并退出" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [[MDStore shared] scheduleClearAllCaches];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            exit(0);
+        });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)confirmDeleteSlot:(NSInteger)slot {
@@ -2485,6 +2753,7 @@ static void MDInstallOverlay(void) {
     gMDRootController = [[MDRootController alloc] init];
     gMDOverlayWindow.rootViewController = gMDRootController;
     gMDOverlayWindow.hidden = NO;
+    MDApplyStoredAppearance();
     MDInstallFullscreenChromeHider();
 }
 
