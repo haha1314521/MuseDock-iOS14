@@ -44,17 +44,21 @@ def patch_main_plist(raw, bundle_id, display):
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
     data["CFBundleName"] = "Muse"
-    data["CFBundleShortVersionString"] = "3.0.6"
-    data["CFBundleVersion"] = "15"
+    data["CFBundleShortVersionString"] = "3.0.7"
+    data["CFBundleVersion"] = "16"
     data["NSPhotoLibraryUsageDescription"] = "选择账号头像需要访问相册。"
     url_types = data.get("CFBundleURLTypes") or []
     for item in url_types:
         if isinstance(item, dict):
             item["CFBundleURLName"] = bundle_id
+            schemes = item.get("CFBundleURLSchemes") or []
+            if "musedock" not in schemes:
+                schemes.insert(0, "musedock")
+            item["CFBundleURLSchemes"] = schemes
     if not url_types:
         data["CFBundleURLTypes"] = [{
             "CFBundleURLName": bundle_id,
-            "CFBundleURLSchemes": ["reynard"],
+            "CFBundleURLSchemes": ["musedock", "reynard"],
         }]
     data["NSUserActivityTypes"] = [bundle_id + ".UserActivity.create-window"]
     return plistlib.dumps(data, fmt=fmt, sort_keys=False)
@@ -65,8 +69,8 @@ def patch_extension_plist(raw, bundle_id, display):
     data = plistlib.loads(raw)
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
-    data["CFBundleShortVersionString"] = "3.0.6"
-    data["CFBundleVersion"] = "15"
+    data["CFBundleShortVersionString"] = "3.0.7"
+    data["CFBundleVersion"] = "16"
     return plistlib.dumps(data, fmt=fmt, sort_keys=False)
 
 

@@ -44,6 +44,57 @@ static UIColor *MDColorHex(uint32_t hex, CGFloat alpha) {
 #define MD_TILE_BG       0x252932
 #define MD_FAB_BG        0x1A1F2A
 
+#include <errno.h>
+
+static NSString *MDLogPath(void) {
+    NSArray *dirs = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+    NSString *base = dirs.firstObject ?: NSTemporaryDirectory();
+    NSString *dir = [base stringByAppendingPathComponent:@"MuseDock"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return [dir stringByAppendingPathComponent:@"relaunch.log"];
+}
+
+static void MDLogRelaunch(NSString *line) {
+    if (line.length == 0) {
+        return;
+    }
+    @try {
+        NSString *path = MDLogPath();
+        double ts = [[NSDate date] timeIntervalSince1970];
+        NSString *text = [NSString stringWithFormat:@"[%.3f] %@\n", ts, line];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if (![fm fileExistsAtPath:path]) {
+            [fm createFileAtPath:path contents:nil attributes:nil];
+        }
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+        if (!fh) {
+            return;
+        }
+        @try {
+            unsigned long long size = [fh seekToEndOfFile];
+            if (size > 12000) {
+                [fh truncateFileAtOffset:0];
+                [fh seekToFileOffset:0];
+            }
+            [fh writeData:[text dataUsingEncoding:NSUTF8StringEncoding]];
+        } @finally {
+            [fh closeFile];
+        }
+    } @catch (__unused NSException *e) {
+    }
+}
+
+static NSString *MDReadRelaunchLog(void) {
+    NSString *text = [NSString stringWithContentsOfFile:MDLogPath() encoding:NSUTF8StringEncoding error:nil];
+    if (text.length == 0) {
+        return @"暂无重开日志。";
+    }
+    if (text.length > 4000) {
+        text = [text substringFromIndex:text.length - 4000];
+    }
+    return text;
+}
+
 static BOOL MDLaunchSelfViaWorkspace(void) {
     NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier];
     Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
@@ -92,9 +143,22 @@ static BOOL MDLaunchSelfViaWorkspace(void) {
 // launch the app again, then leave. This avoids the "call open while still
 // foreground then exit" race that leaves the user on the home screen.
 static void MDRelaunchHelperRun(void) {
-    usleep(1100000);
-    MDLaunchSelfViaWorkspace();
+    pid_t appPID = getppid();
+    MDLogRelaunch([NSString stringWithFormat:@"selfhelper: start pid=%d apppid=%d", getpid(), appPID]);
+    if (appPID > 1) {
+        for (int i = 0; i < 60; i++) {
+            usleep(100000);
+            if (getppid() != appPID) {
+                break;
+            }
+        }
+    }
     usleep(700000);
+    for (int i = 0; i < 4; i++) {
+        MDLogRelaunch([NSString stringWithFormat:@"selfhelper: attempt=%d", i]);
+        MDLaunchSelfViaWorkspace();
+        usleep(800000);
+    }
     _exit(0);
 }
 
@@ -105,6 +169,13 @@ static void MDRelaunchApplication(void) {
         bundleID = @"com.haha1314521.musedock";
     }
     char **envp = *_NSGetEnviron();
+    NSString *logPath = MDLogPath();
+    MDLogRelaunch([NSString stringWithFormat:@"main: relaunch requested pid=%d bundle=%@", getpid(), bundleID]);
+
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attr, 0);
 
     // Preferred: a tiny standalone helper executable inside the app bundle.
     // Running a separate binary avoids being treated as the app process itself
@@ -115,13 +186,20 @@ static void MDRelaunchApplication(void) {
         char *const helperArgv[] = {
             (char *)helper.fileSystemRepresentation,
             (char *)bundleID.fileSystemRepresentation,
+            (char *)logPath.fileSystemRepresentation,
             NULL
         };
         pid_t pid = 0;
-        int rc = posix_spawn(&pid, helper.fileSystemRepresentation, NULL, NULL, helperArgv, envp);
+        int rc = posix_spawn(&pid, helper.fileSystemRepresentation, NULL, &attr, helperArgv, envp);
+        MDLogRelaunch([NSString stringWithFormat:@"main: helper spawn rc=%d errno=%d pid=%d", rc, errno, pid]);
         if (rc == 0) {
-            exit(0);
+            posix_spawnattr_destroy(&attr);
+            // _exit skips Gecko/C++ teardown so SpringBoard sees the app leave
+            // immediately; the helper waits for our PID to disappear first.
+            _exit(0);
         }
+    } else {
+        MDLogRelaunch(@"main: helper missing or not executable");
     }
 
     NSString *executable = [bundle executablePath];
@@ -129,14 +207,18 @@ static void MDRelaunchApplication(void) {
         setenv("MUSEDOCK_RELAUNCHER", "1", 1);
         char *const argv[] = {(char *)executable.fileSystemRepresentation, NULL};
         pid_t pid = 0;
-        int rc = posix_spawn(&pid, executable.fileSystemRepresentation, NULL, NULL, argv, envp);
+        int rc = posix_spawn(&pid, executable.fileSystemRepresentation, NULL, &attr, argv, envp);
         unsetenv("MUSEDOCK_RELAUNCHER");
+        MDLogRelaunch([NSString stringWithFormat:@"main: self-helper spawn rc=%d errno=%d pid=%d", rc, errno, pid]);
         if (rc == 0) {
-            exit(0);
+            posix_spawnattr_destroy(&attr);
+            _exit(0);
         }
     }
+    posix_spawnattr_destroy(&attr);
+    MDLogRelaunch(@"main: falling back to direct workspace launch");
     MDLaunchSelfViaWorkspace();
-    exit(0);
+    _exit(0);
 }
 
 static UIWindow *MDMainReynardWindowForFocus(void) {
@@ -157,7 +239,7 @@ static UIWindow *MDMainReynardWindowForFocus(void) {
     return nil;
 }
 
-static BOOL MDOverlayHasPresentedViewController(void) {
+static UIWindow *MDOverlayWindowForFocus(void) {
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) {
             continue;
@@ -167,12 +249,17 @@ static BOOL MDOverlayHasPresentedViewController(void) {
                 continue;
             }
             UIViewController *vc = window.rootViewController;
-            if ([NSStringFromClass([vc class]) containsString:@"MDRootController"] && vc.presentedViewController) {
-                return YES;
+            if ([NSStringFromClass([vc class]) containsString:@"MDRootController"]) {
+                return window;
             }
         }
     }
-    return NO;
+    return nil;
+}
+
+static BOOL MDOverlayHasPresentedViewController(void) {
+    UIWindow *window = MDOverlayWindowForFocus();
+    return window != nil && window.rootViewController.presentedViewController != nil;
 }
 
 // Gecko/Reynard only restores web-content keyboard focus when its own window
@@ -185,7 +272,11 @@ static void MDEnsureMainReynardWindowIsKey(void) {
         });
         return;
     }
-    if (MDOverlayHasPresentedViewController()) {
+    UIWindow *overlay = MDOverlayWindowForFocus();
+    if (overlay && overlay.rootViewController.presentedViewController) {
+        if (!overlay.isKeyWindow) {
+            [overlay makeKeyWindow];
+        }
         return;
     }
     UIWindow *mainWindow = MDMainReynardWindowForFocus();
@@ -664,6 +755,16 @@ static void MDPrepareSlot(NSInteger slot) {
 @end
 
 @implementation MDOverlayWindow
+
+// UIWindow itself is a UIView: if its root view declines the hit test, the
+// default implementation falls back to returning the window, swallowing every
+// touch outside our small floating bar (web page input, taps, scrolls). Return
+// nil so UIKit continues to the main Reynard window underneath.
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    return hit == self ? nil : hit;
+}
+
 @end
 
 #pragma mark - Account cell
@@ -2129,7 +2230,7 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 4;
+    return 5;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -2145,7 +2246,8 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
         case 0: return @"外观";
         case 1: return @"账号";
         case 2: return @"代理";
-        default: return @"缓存";
+        case 3: return @"缓存";
+        default: return @"诊断";
     }
 }
 
@@ -2157,8 +2259,10 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
             return @"每个账号使用独立的 Gecko 数据目录，登录态与 Cookie 互不相通；点账号可编辑头像、名称和颜色，左滑可清缓存或删除。";
         case 2:
             return @"代理只对 App 内网页生效，保存后需退出并重新打开应用才会生效。";
-        default:
+        case 3:
             return @"只清网页缓存，保留登录态和聊天数据。大小为近似统计。当前账号的清理会在重新打开应用时执行。";
+        default:
+            return @"切换 / 新增账号后若停在桌面没有自动回来，可点开查看拉起诊断日志。";
     }
 }
 
@@ -2248,6 +2352,23 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
         return cell;
     }
 
+    if (indexPath.section == 4) {
+        static NSString * const diagReuse = @"MDDiagRow";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:diagReuse];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:diagReuse];
+            cell.backgroundColor = MDColorHex(MD_CARD_BG, 1.0);
+            cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+            cell.textLabel.textColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+            cell.detailTextLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+            cell.detailTextLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        }
+        cell.textLabel.text = @"自动重开日志";
+        cell.detailTextLabel.text = @"查看上次切换 / 新增账号后的拉起记录";
+        return cell;
+    }
+
     if (indexPath.section == 3) {
         static NSString * const cacheReuse = @"MDCacheRow";
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cacheReuse];
@@ -2306,6 +2427,14 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
     }
     if (indexPath.section == 3) {
         [self confirmClearAllCaches];
+        return;
+    }
+    if (indexPath.section == 4) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"自动重开日志"
+                                                                       message:MDReadRelaunchLog()
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
         return;
     }
     NSArray<NSNumber *> *slots = [[MDStore shared] slotIDs];
@@ -2467,6 +2596,14 @@ static void MDScheduleInitialURL(void);
 @end
 
 @implementation MDRootController
+
+- (void)presentViewController:(UIViewController *)viewControllerToPresent animated:(BOOL)flag completion:(void (^)(void))completion {
+    UIWindow *window = self.view.window;
+    if (window && !window.isKeyWindow) {
+        [window makeKeyWindow];
+    }
+    [super presentViewController:viewControllerToPresent animated:flag completion:completion];
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];

@@ -8,6 +8,10 @@
     <true/>
     <key>platform-application</key>
     <true/>
+    <key>com.apple.springboard.launchapplications</key>
+    <true/>
+    <key>com.apple.springboard.openurl</key>
+    <true/>
     <key>com.apple.private.security.no-sandbox</key>
     <true/>
     <key>com.apple.private.persona-mgmt</key>
