@@ -17,6 +17,7 @@ iOS 14/15/16 自带的 WebKit 太旧，Muse 网页版打不开；而 muse-launch
   - 全局代理（抽屉右上角地球图标）：HTTP / SOCKS5，支持用户名密码、HTTP 代理 TLS 加密连接；必须先点「测试代理」通过后才能保存启用；只对 App 内网页生效，保存后需退出并重新打开
   - 代理通过本机 `127.0.0.1` 回环转发（支持 HTTP CONNECT Basic 认证 / SOCKS5 账号密码 / TLS 到代理 / SOCKS5 远端 DNS），再把 Gecko 的 `network.proxy.*` 指到该本地端口；每个账号的 profile 各自写入 user.js
   - 抽屉卡片显示每个账号的「额度已用 xx%」和登录态绿点：通过改写内置 readerview WebExtension（随 Reynard 自带、启动即安装）注入 `muse.ai` 页面脚本，从用量页/DOM/Next.js server-action 响应里抓 `percentUsed`，再经本机控制端口（45789-45798）回传 native 缓存；登录态检查 `hatch_sess` cookie。首次需打开该账号的用量页后才会显示/自动刷新
+  - v2.3.0 隐藏 Reynard 工具栏/地址栏/标签栏并把网页铺满全屏（dylib 运行时移除 BrowserChrome、把 Toolbar 高度清零并让 ContentView 约束到全屏；网页内滑动返回仍可用）
 
 旧版 v1.0.0（面板 + 10 个独立分身 Muse1.tipa~Muse10.tipa）仍可在旧 Release 下载；安装 v2 后旧的 Muse1~10 可以自行卸载。
 
