@@ -20,6 +20,7 @@
 
 static NSString * const kMDActiveSlotKey = @"musedock.activeSlot";
 static const NSInteger kMDSlotCount = 10;
+static CFAbsoluteTime gMDProcessStartTime = 0;
 
 // Palette aligned with MuseLauncher (dark).
 static UIColor *MDColorHex(uint32_t hex, CGFloat alpha) {
@@ -2364,10 +2365,19 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
 
 #pragma mark - Root overlay
 
+static void MDScheduleInitialURL(void);
+
 @interface MDRootController : UIViewController
 @property (nonatomic, strong) UIVisualEffectView *barEffect;
 @property (nonatomic, strong) UIScrollView *barScrollView;
 @property (nonatomic, strong) NSArray<UIView *> *barItems;
+@property (nonatomic, strong) UIView *loadingOverlay;
+@property (nonatomic, strong) UIActivityIndicatorView *loadingSpinner;
+@property (nonatomic, strong) UILabel *loadingTitleLabel;
+@property (nonatomic, strong) UILabel *loadingSubtitleLabel;
+@property (nonatomic, strong) UIButton *loadingRetryButton;
+@property (nonatomic, strong) NSTimer *loadingTimer;
+@property (nonatomic, assign) BOOL loadingFinished;
 @end
 
 @implementation MDRootController
@@ -2401,6 +2411,161 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
     [center addObserver:self selector:@selector(barNeedsRefresh) name:MDProxySettingsDidChangeNotification object:nil];
 
     [self refreshBar];
+    [self setupLoadingOverlay];
+    [self beginLoadingOverlay];
+}
+
+- (void)dealloc {
+    [_loadingTimer invalidate];
+}
+
+- (void)setupLoadingOverlay {
+    UIView *overlay = [[UIView alloc] initWithFrame:self.view.bounds];
+    overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    overlay.backgroundColor = MDColorHex(MD_BG, 1.0);
+    overlay.hidden = YES;
+    overlay.alpha = 0.0;
+    [self.view insertSubview:overlay belowSubview:self.barEffect];
+    self.loadingOverlay = overlay;
+
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = 12.0;
+    [overlay addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.centerXAnchor constraintEqualToAnchor:overlay.centerXAnchor],
+        [stack.centerYAnchor constraintEqualToAnchor:overlay.centerYAnchor constant:-36.0],
+        [stack.leadingAnchor constraintGreaterThanOrEqualToAnchor:overlay.leadingAnchor constant:28.0],
+        [stack.trailingAnchor constraintLessThanOrEqualToAnchor:overlay.trailingAnchor constant:-28.0],
+    ]];
+
+    UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
+    spinner.color = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+    spinner.hidesWhenStopped = NO;
+    spinner.transform = CGAffineTransformMakeScale(1.15, 1.15);
+    [spinner startAnimating];
+    self.loadingSpinner = spinner;
+    [stack addArrangedSubview:spinner];
+
+    UILabel *title = [[UILabel alloc] init];
+    title.text = @"正在加载 Muse";
+    title.font = [UIFont systemFontOfSize:19 weight:UIFontWeightSemibold];
+    title.textColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+    title.textAlignment = NSTextAlignmentCenter;
+    self.loadingTitleLabel = title;
+    [stack addArrangedSubview:title];
+
+    UILabel *subtitle = [[UILabel alloc] init];
+    subtitle.text = @"正在打开 muse.ai · 未登录将进入登录页\n首次进入账号可能需要几秒钟";
+    subtitle.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    subtitle.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+    subtitle.textAlignment = NSTextAlignmentCenter;
+    subtitle.numberOfLines = 0;
+    self.loadingSubtitleLabel = subtitle;
+    [stack addArrangedSubview:subtitle];
+
+    UIButton *retry = [UIButton buttonWithType:UIButtonTypeCustom];
+    [retry setTitle:@"重新加载" forState:UIControlStateNormal];
+    [retry setTitleColor:MDColorHex(MD_BLUE, 1.0) forState:UIControlStateNormal];
+    retry.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    retry.backgroundColor = MDColorHex(MD_CARD_BG, 1.0);
+    retry.layer.cornerRadius = 10.0;
+    retry.layer.borderWidth = 0.8;
+    retry.layer.borderColor = MDColorHex(MD_LINE, 1.0).CGColor;
+    retry.contentEdgeInsets = UIEdgeInsetsMake(8.0, 16.0, 8.0, 16.0);
+    retry.hidden = YES;
+    [retry addTarget:self action:@selector(loadingRetryTapped) forControlEvents:UIControlEventTouchUpInside];
+    self.loadingRetryButton = retry;
+    [stack addArrangedSubview:retry];
+}
+
+- (void)beginLoadingOverlay {
+    self.loadingFinished = NO;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.loadingFinished) {
+            return;
+        }
+        if (MDLastPageHeartbeatTime() > gMDProcessStartTime) {
+            [strongSelf finishLoadingOverlay];
+            return;
+        }
+        strongSelf.loadingOverlay.hidden = NO;
+        [UIView animateWithDuration:0.2 animations:^{
+            strongSelf.loadingOverlay.alpha = 1.0;
+        }];
+    });
+    [self.loadingTimer invalidate];
+    if (!self.loadingTimer) {
+        self.loadingTimer = [NSTimer timerWithTimeInterval:0.2
+                                                   repeats:YES
+                                                     block:^(NSTimer *timer) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) {
+                [timer invalidate];
+                return;
+            }
+            [strongSelf checkLoadingState];
+        }];
+        [[NSRunLoop mainRunLoop] addTimer:self.loadingTimer forMode:NSRunLoopCommonModes];
+    }
+}
+
+- (void)checkLoadingState {
+    if (self.loadingFinished) {
+        return;
+    }
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (MDLastPageHeartbeatTime() > gMDProcessStartTime) {
+        [self finishLoadingOverlay];
+        return;
+    }
+    CFAbsoluteTime elapsed = now - gMDProcessStartTime;
+    if (elapsed > 9.0 && self.loadingRetryButton.hidden) {
+        self.loadingRetryButton.hidden = NO;
+        self.loadingSubtitleLabel.text = @"加载时间较长：可检查网络 / 代理设置，\n或点右上角头像切换账号。";
+    }
+    if (elapsed > 45.0) {
+        self.loadingSubtitleLabel.text = @"页面响应较慢，可点右上角头像检查代理或切换账号。";
+    }
+}
+
+- (void)loadingRetryTapped {
+    if (self.loadingFinished) {
+        return;
+    }
+    self.loadingRetryButton.hidden = YES;
+    self.loadingSubtitleLabel.text = @"正在重新打开 muse.ai…";
+    [self.loadingSpinner startAnimating];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        MDScheduleInitialURL();
+    });
+}
+
+- (void)finishLoadingOverlay {
+    if (self.loadingFinished) {
+        return;
+    }
+    self.loadingFinished = YES;
+    [self.loadingTimer invalidate];
+    self.loadingTimer = nil;
+    [self.loadingSpinner stopAnimating];
+    UIView *overlay = self.loadingOverlay;
+    if (!overlay || overlay.superview == nil) {
+        return;
+    }
+    if (overlay.hidden || overlay.alpha < 0.01) {
+        [overlay removeFromSuperview];
+        return;
+    }
+    [UIView animateWithDuration:0.25 animations:^{
+        overlay.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        [overlay removeFromSuperview];
+    }];
 }
 
 - (void)barNeedsRefresh {
@@ -2927,6 +3092,7 @@ static void MDInstallOverlay(void) {
 __attribute__((constructor))
 static void MDInit(void) {
     @autoreleasepool {
+        gMDProcessStartTime = CFAbsoluteTimeGetCurrent();
         if (getenv("MUSEDOCK_RELAUNCHER") != NULL) {
             MDRelaunchHelperRun();
         }
