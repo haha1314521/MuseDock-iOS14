@@ -171,3 +171,36 @@
   setTimeout(scanAll, 2000);
   setTimeout(function () { window.__museRefreshUsage(); }, 3500);
 })();
+
+// Navigation shortcuts: poll the native dylib for commands queued by the
+// two-finger gestures (reload / forward / back). Runs on every page, not only
+// muse.ai, so refresh/forward works on login pages too.
+(function () {
+  if (window.__museDockCommandPoll) return;
+  window.__museDockCommandPoll = true;
+  var busy = false;
+  function run(action) {
+    if (action === 'reload') {
+      try { location.reload(); } catch (e) {}
+    } else if (action === 'forward') {
+      try { history.forward(); } catch (e) {}
+    } else if (action === 'back') {
+      try { history.back(); } catch (e) {}
+    }
+  }
+  function poll() {
+    if (busy || document.visibilityState === 'hidden') return;
+    try {
+      if (!browser || !browser.runtime || !browser.runtime.sendMessage) return;
+    } catch (e) { return; }
+    busy = true;
+    var p = browser.runtime.sendMessage({ type: 'musedock-poll' });
+    if (!p || typeof p.then !== 'function') { busy = false; return; }
+    p.then(function (res) {
+      busy = false;
+      if (res && res.action) run(res.action);
+    }, function () { busy = false; });
+  }
+  setInterval(poll, 500);
+  poll();
+})();

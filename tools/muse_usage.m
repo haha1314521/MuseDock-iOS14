@@ -17,6 +17,36 @@ static const int kMDPortLast = 45798;
 
 static NSInteger gMDActiveSlot = 1;
 
+static NSLock *MDCommandLock(void) {
+    static NSLock *lock = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        lock = [[NSLock alloc] init];
+    });
+    return lock;
+}
+
+static NSString *gMDPendingCommand = nil;
+
+void MDQueueNavigationCommand(NSString *action) {
+    if (action.length == 0) {
+        return;
+    }
+    NSLock *lock = MDCommandLock();
+    [lock lock];
+    gMDPendingCommand = [action copy];
+    [lock unlock];
+}
+
+static NSString *MDTakePendingCommand(void) {
+    NSLock *lock = MDCommandLock();
+    [lock lock];
+    NSString *command = gMDPendingCommand;
+    gMDPendingCommand = nil;
+    [lock unlock];
+    return command;
+}
+
 static NSString *MDUsageKey(NSString *name, NSInteger slot) {
     return [NSString stringWithFormat:@"musedock.%@.%ld", name, (long)slot];
 }
@@ -133,6 +163,17 @@ static void MDHandleControlClient(int fd) {
                 statusCode = 400;
                 statusReason = @"Bad Request";
                 body = @"bad online value";
+            }
+        } else if ([path isEqualToString:@"/command"]) {
+            NSString *command = MDTakePendingCommand();
+            if (command.length > 0) {
+                statusCode = 200;
+                statusReason = @"OK";
+                body = command;
+            } else {
+                statusCode = 204;
+                statusReason = @"No Content";
+                body = @"";
             }
         }
     }

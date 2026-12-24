@@ -448,11 +448,11 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
     [self.panelView addSubview:self.tableView];
 
     self.footnoteLabel = [[UILabel alloc] init];
-    self.footnoteLabel.text = @"点账号即可切换 · 每个账号独立 Cookie / 登录态\n切换后应用会退出，重新打开桌面图标即生效";
+    self.footnoteLabel.text = @"双指轻点刷新 · 双指右滑前进 · 双指左滑后退\n点账号即可切换 · 每个账号独立 Cookie / 登录态\n切换后应用会退出，重新打开桌面图标即生效";
     self.footnoteLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
     self.footnoteLabel.textColor = MDColorHex(MD_TEXT_DIM, 1.0);
     self.footnoteLabel.textAlignment = NSTextAlignmentCenter;
-    self.footnoteLabel.numberOfLines = 2;
+    self.footnoteLabel.numberOfLines = 3;
     [self.panelView addSubview:self.footnoteLabel];
 }
 
@@ -473,7 +473,7 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
     self.proxyButton.frame = CGRectMake(width - 88.0, safe.top + 14.0, 36.0, 36.0);
     self.sectionLabel.frame = CGRectMake(20.0, safe.top + 88.0, width - 40.0, 18.0);
 
-    CGFloat footnoteHeight = 34.0;
+    CGFloat footnoteHeight = 48.0;
     CGFloat footnoteY = bounds.size.height - safe.bottom - 12.0 - footnoteHeight;
     self.footnoteLabel.frame = CGRectMake(16.0, footnoteY, width - 32.0, footnoteHeight);
     CGFloat tableY = safe.top + 112.0;

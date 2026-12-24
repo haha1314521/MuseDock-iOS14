@@ -8,6 +8,10 @@ FOUNDATION_EXPORT NSNotificationName const MDUsageDidChangeNotification;
 // activeSlot is the slot of the current process.
 void MDUsageStart(NSInteger activeSlot);
 
+// Queue a one-shot navigation command ("reload" / "forward" / "back") for
+// the page script to pick up through the loopback control server.
+void MDQueueNavigationCommand(NSString *action);
+
 // Cached values persisted in NSUserDefaults for each slot.
 double MDUsagePercentForSlot(NSInteger slot, BOOL * _Nullable hasValue);
 BOOL MDUsageOnlineForSlot(NSInteger slot, BOOL * _Nullable hasValue);

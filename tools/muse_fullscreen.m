@@ -1,6 +1,7 @@
 #import "muse_fullscreen.h"
 
 #import <UIKit/UIKit.h>
+#import "muse_gestures.h"
 
 static __weak UIView *gMDChromeView = nil;
 static __weak UIView *gMDTopToolbar = nil;
@@ -161,6 +162,7 @@ void MDInstallFullscreenChromeHider(void) {
     installed = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
         MDEnforceFullscreen();
+        MDInstallNavigationGestures();
         gMDFullscreenTimer = [NSTimer timerWithTimeInterval:0.4
                                                    repeats:YES
                                                      block:^(NSTimer *timer) {

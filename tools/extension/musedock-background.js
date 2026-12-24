@@ -18,12 +18,38 @@
     return tryNext();
   }
 
+  function pollCommand() {
+    var i = 0;
+    function tryNext() {
+      if (i >= PORTS.length) return Promise.resolve(null);
+      var url = 'http://127.0.0.1:' + PORTS[i] + '/command';
+      i++;
+      return fetch(url, { method: 'GET', cache: 'no-store' })
+        .then(function (resp) {
+          if (resp.status === 204) return null;
+          if (!resp.ok) return null;
+          return resp.text().then(function (t) {
+            t = (t || '').trim();
+            return t ? { action: t } : null;
+          });
+        })
+        .catch(function () { return tryNext(); });
+    }
+    return tryNext();
+  }
+
   try {
     browser.runtime.onMessage.addListener(function (message) {
-      if (!message || message.type !== 'musedock-usage') return;
-      var v = Number(message.percent);
-      if (isFinite(v) && v >= 0 && v <= 100) {
-        report('/usage?percent=' + encodeURIComponent(String(v)));
+      if (!message) return;
+      if (message.type === 'musedock-usage') {
+        var v = Number(message.percent);
+        if (isFinite(v) && v >= 0 && v <= 100) {
+          report('/usage?percent=' + encodeURIComponent(String(v)));
+        }
+        return;
+      }
+      if (message.type === 'musedock-poll') {
+        return pollCommand();
       }
     });
   } catch (e) {}
