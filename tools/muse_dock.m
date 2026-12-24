@@ -2688,36 +2688,87 @@ static UIViewController *MDTopPresenter(void) {
 
 static BOOL gMDBootstrapURLLaunched = NO;
 
-// v2.4 and earlier started on a blank tab (Reynard's initial tab ignores the
-// custom new-tab URL), which looked like a black screen once the toolbars were
-// hidden. Open Muse through Reynard's own reynard://?url= handler on the first
-// launch of each account so a fresh account lands on Muse / its login page.
+static UIViewController *MDFindBrowserViewControllerForLoad(UIViewController *vc) {
+    if (!vc) {
+        return nil;
+    }
+    if ([NSStringFromClass([vc class]) containsString:@"BrowserViewController"]) {
+        return vc;
+    }
+    for (UIViewController *child in vc.childViewControllers) {
+        UIViewController *found = MDFindBrowserViewControllerForLoad(child);
+        if (found) {
+            return found;
+        }
+    }
+    return nil;
+}
+
+static void MDAttemptInitialMuseTab(NSInteger attempt) {
+    NSInteger slot = [MDStore shared].activeSlot;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *key = [NSString stringWithFormat:@"musedock.openedMuse.%ld", (long)slot];
+    if ([defaults boolForKey:key]) {
+        gMDBootstrapURLLaunched = NO;
+        return;
+    }
+    UIViewController *browserVC = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.hidden || window.windowLevel > UIWindowLevelNormal) {
+                continue;
+            }
+            browserVC = MDFindBrowserViewControllerForLoad(window.rootViewController);
+            if (browserVC) {
+                break;
+            }
+        }
+        if (browserVC) {
+            break;
+        }
+    }
+    SEL selector = NSSelectorFromString(@"newTabKeyCommand:");
+    if (!browserVC || browserVC.presentedViewController || ![browserVC respondsToSelector:selector]) {
+        if (attempt < 30) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                MDAttemptInitialMuseTab(attempt + 1);
+            });
+        } else {
+            gMDBootstrapURLLaunched = NO;
+        }
+        return;
+    }
+    UIKeyCommand *command = [UIKeyCommand keyCommandWithInput:@"t" modifierFlags:0 action:selector];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+    [(id)browserVC performSelector:selector withObject:command];
+#pragma clang diagnostic pop
+    [defaults setBool:YES forKey:key];
+    [defaults synchronize];
+    gMDBootstrapURLLaunched = NO;
+}
+
+// First launch of an account: Reynard's initial tab is a blank page and ignores
+// the custom new-tab URL, which looked like a black screen with the chrome
+// hidden. Trigger Reynard's own New Tab command (customURL = https://muse.ai/)
+// directly instead of reynard:// URLs, which can be hijacked by the official
+// Reynard browser if it is also installed.
 static void MDScheduleInitialURL(void) {
     if (gMDBootstrapURLLaunched) {
         return;
     }
     NSInteger slot = [MDStore shared].activeSlot;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSString *key = [NSString stringWithFormat:@"musedock.bootstrapURL.%ld", (long)slot];
+    NSString *key = [NSString stringWithFormat:@"musedock.openedMuse.%ld", (long)slot];
     if ([defaults boolForKey:key]) {
         return;
     }
     gMDBootstrapURLLaunched = YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        NSURL *url = [NSURL URLWithString:@"reynard://?url=https%3A%2F%2Fmuse.ai%2F"];
-        if (!url) {
-            gMDBootstrapURLLaunched = NO;
-            return;
-        }
-        [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:^(BOOL success) {
-            if (success) {
-                NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-                [d setBool:YES forKey:key];
-                [d synchronize];
-            } else {
-                gMDBootstrapURLLaunched = NO;
-            }
-        }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        MDAttemptInitialMuseTab(0);
     });
 }
 
