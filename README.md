@@ -1,42 +1,41 @@
-# MuseDock · iOS 14+ Muse 多账号
+# MuseDock · iOS 14+ Muse 单 App 多账号
 
-把 **Muse 多账号**带到 iOS 14：管理面板（SwiftUI，iOS 14.0+）+ 10 个基于 [Reynard Browser](https://github.com/minh-ton/reynard-browser)（Gecko 内核，iOS 13+）的独立 Muse 分身。
+在**一个 App**里切换 10 个 Muse 账号：基于 [Reynard Browser](https://github.com/minh-ton/reynard-browser)（Gecko 内核，iOS 13+）重新打包，iOS 14.0+ 可用（TrollStore 安装）。
 
-iOS 14/15/16 自带的 WebKit 太旧，Muse 网页版打不开；而 `muse-launcher-ios` 依赖 iOS 17 才有的 `WKWebsiteDataStore(forIdentifier:)`。本方案改用 Reynard 的 Gecko 内核，每个分身是独立 bundle id 的 app，所以：
-
-- 真正独立的 Gecko profile / Cookie / localStorage / IndexedDB，互不串号；
-- 不依赖 iOS 17 的 WebKit 能力，iOS 14.0+ 可用（TrollStore 安装）；
-- 每个分身预置新标签页打开 `https://muse.ai/`，打开即到 Muse 登录页，登录一次后下次直接恢复。
+iOS 14/15/16 自带的 WebKit 太旧，Muse 网页版打不开；而 muse-launcher-ios 依赖 iOS 17 才有的 WKWebsiteDataStore(forIdentifier:)。本方案改用 Reynard 的 Gecko 内核：每个账号有自己独立的 Gecko 数据根目录（Cookie / localStorage / IndexedDB / 历史 / 标签页都在里面），彼此完全隔离。
 
 ## 产物（GitHub Releases）
 
-下载地址：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v1.0.0
+最新版：https://github.com/haha1314521/MuseDock-iOS14/releases/latest
 
+- Muse.ipa — 单 App 多账号版（v2.0.0，基于官方 Reynard 0.26.0 TrollStore 版）
+  - 桌面只出现一个 App 图标，名字叫「Muse多账号」
+  - 内置 10 个账号槽位，每个槽位的数据目录互相独立
+  - App 里右上角有悬浮按钮「账号 N」，点开账号列表，点一下即切换；左滑可重命名
+  - 账号名称 / 备注沿用旧版 MuseDock 面板里写过的内容
+  - 切换账号后 App 会退出，**重新点桌面图标打开**即进入新账号（iOS 同一 bundle id 不能双开，切换=重启进程）
 
-- `MuseDock.ipa` — 多账号管理面板（槽位改名/备注、点「打开」跳转到对应分身）
-- `Muse1.tipa` ~ `Muse10.tipa` — 10 个互相隔离的 Muse 分身（基于官方 Reynard 0.26.0 TrollStore 版，已改 bundle id、独立 URL scheme `musedockN`、注入 `libMuseDefaults.dylib` 并 ldid 重签）
+旧版 v1.0.0（面板 + 10 个独立分身 Muse1.tipa~Muse10.tipa）仍可在旧 Release 下载；安装 v2 后旧的 Muse1~10 可以自行卸载。
 
 ## 安装
 
-1. 用 **TrollStore**（推荐）/ AltStore / 爱思助手 安装需要的 `MuseN.tipa`（用几个装几个）。
-2. 安装 `MuseDock.ipa`。
-3. 打开 MuseDock，给槽位改名字，点「打开」进入对应分身；首次登录 Muse 账号即可。
+1. 用 **TrollStore** 安装 Muse.ipa（可直接覆盖旧版 MuseDock 面板，bundle id 相同）。
+2. 打开「Muse多账号」；右上角「账号 N」→ 选一个账号 → 「退出并切换」→ 重新点桌面图标。
+3. 在 Muse 页面登录该账号；下次切回这个账号会保留登录态。
 
-> 只在 iOS 14+ 的 TrollStore 方案下验证设计；Reynard 官方说明支持 iOS 13+。
-> `MuseN.tipa` 是 Reynard 的重新打包副本，所以每个约 110 MB。
+> 未在真机 iOS 14 上实测。账号切换依赖 Reynard/Gecko 对 MOZ_APP_DATA / MOZ_LOCAL_APP_DATA 的支持（与 Reynard 越狱版 iOS 13 使用同一机制）。
 
 ## 构建
 
-GitHub Actions `.github/workflows/build.yml`（`macos-15`）自动：
+GitHub Actions .github/workflows/build.yml（macos-15-intel）自动：
 
-1. `xcodegen` 生成工程并编译 `MuseDock`（deployment target 14.0）；
-2. 下载 Reynard 官方 `Reynard-TrollStore.tipa`；
-3. 编译 `libMuseDefaults.dylib`（用 `NSUserDefaults` 把 Reynard 的启动项设为 Last Tab + 自定义新标签页 `https://muse.ai/`）；
-4. `tools/build_clones.py` 注入 dylib、改 Info.plist/扩展 bundle id/URL scheme、ldid 重签；
-5. 发布到 GitHub Release。
+1. 下载 Reynard 官方 Reynard-TrollStore.tipa；
+2. 编译 libMuseDock.dylib（tools/muse_dock.m）：读取当前槽位（musedock.activeSlot），为每个槽位设置独立的 MOZ_APP_DATA / MOZ_LOCAL_APP_DATA，并把 Application Support/AppData 软链到该槽位目录；用 UIKit 在右上角加悬浮「账号 N」按钮和账号选择面板；
+3. tools/build_app.py 改 bundle id（com.haha1314521.musedock）/显示名/版本、注入 dylib、ldid 重签，输出 dist/Muse.ipa；
+4. 发布到 GitHub Release。
 
 ## 许可 / 致谢
 
-- 分身基于 [minh-ton/reynard-browser](https://github.com/minh-ton/reynard-browser)（GPLv3；Gecko patches MPL 2.0）。
+- 基于 [minh-ton/reynard-browser](https://github.com/minh-ton/reynard-browser)（GPLv3；Gecko patches MPL 2.0）。
 - 多账号概念参考 [seekstars306/muse-launcher-ios](https://github.com/seekstars306/muse-launcher-ios)（MIT）。本仓库不包含其代码。
-- 管理面板为本仓库原创代码。
+- 单 App 账号切换层（libMuseDock.dylib）为本仓库原创代码。

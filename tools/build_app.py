@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Build one-app MuseDock (single Reynard/Gecko app with 10 switchable accounts).
+
+The single .ipa is the official Reynard-TrollStore.tipa with:
+  - app bundle id com.haha1314521.musedock (upgrades the old manager app)
+  - injected libMuseDock.dylib: per-account Gecko profile roots + account picker
+  - ldid fake-sign preserving Reynard's private entitlements
+"""
+
+import argparse
+import plistlib
+import re
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+APP = "Payload/Reynard.app"
+MAIN_BIN = APP + "/Reynard"
+MAIN_PLIST = APP + "/Info.plist"
+HELPER_DIR = APP + "/PlugIns/Reynard Helper.appex"
+HELPER_BIN = HELPER_DIR + "/Reynard Helper"
+HELPER_PLIST = HELPER_DIR + "/Info.plist"
+OPENIN_DIR = APP + "/PlugIns/OpenIn.appex"
+OPENIN_BIN = OPENIN_DIR + "/OpenIn"
+OPENIN_PLIST = OPENIN_DIR + "/Info.plist"
+DYLIB_NAME = "libMuseDock.dylib"
+DYLIB_REL = APP + "/Frameworks/" + DYLIB_NAME
+DYLIB_LOAD = "@executable_path/Frameworks/" + DYLIB_NAME
+
+DEFAULT_BUNDLE_ID = "com.haha1314521.musedock"
+DEFAULT_DISPLAY = "Muse多账号"
+
+
+def patch_main_plist(raw, bundle_id, display):
+    fmt = plistlib.FMT_BINARY if raw[:6] == b"bplist" else plistlib.FMT_XML
+    data = plistlib.loads(raw)
+    data["CFBundleIdentifier"] = bundle_id
+    data["CFBundleDisplayName"] = display
+    data["CFBundleName"] = "Muse"
+    data["CFBundleShortVersionString"] = "2.0.0"
+    data["CFBundleVersion"] = "2"
+    url_types = data.get("CFBundleURLTypes") or []
+    for item in url_types:
+        if isinstance(item, dict):
+            item["CFBundleURLName"] = bundle_id
+    if not url_types:
+        data["CFBundleURLTypes"] = [{
+            "CFBundleURLName": bundle_id,
+            "CFBundleURLSchemes": ["reynard"],
+        }]
+    data["NSUserActivityTypes"] = [bundle_id + ".UserActivity.create-window"]
+    return plistlib.dumps(data, fmt=fmt, sort_keys=False)
+
+
+def patch_extension_plist(raw, bundle_id, display):
+    fmt = plistlib.FMT_BINARY if raw[:6] == b"bplist" else plistlib.FMT_XML
+    data = plistlib.loads(raw)
+    data["CFBundleIdentifier"] = bundle_id
+    data["CFBundleDisplayName"] = display
+    data["CFBundleShortVersionString"] = "2.0.0"
+    data["CFBundleVersion"] = "2"
+    return plistlib.dumps(data, fmt=fmt, sort_keys=False)
+
+
+def sign_with_ldid(ldid, binary_path, template_text, app_id):
+    text = template_text
+    if app_id is not None:
+        pattern = r"(<key>application-identifier</key>\s*<string>)[^<]*(</string>)"
+        text = re.sub(pattern, lambda m: m.group(1) + app_id + m.group(2), text)
+    ent_path = binary_path.with_suffix(binary_path.suffix + ".entitlements")
+    ent_path.write_text(text, encoding="utf-8")
+    subprocess.run([ldid, "-S" + str(ent_path), str(binary_path)], check=True)
+    ent_path.unlink()
+
+
+def inject_dylib(path):
+    import lief
+    fat = lief.MachO.parse(str(path))
+    if fat is None:
+        raise RuntimeError("LIEF could not parse Mach-O: %s" % path)
+    if hasattr(fat, "at"):
+        binary = fat.at(0)
+    else:
+        binary = fat[0]
+    if binary is None:
+        raise RuntimeError("no arm64 slice found in %s" % path)
+    if not any(DYLIB_NAME in lib.name for lib in binary.libraries):
+        binary.add_library(DYLIB_LOAD)
+        fat.write(str(path))
+    else:
+        print("  [warn] dylib already present in", path)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--reynard", required=True, help="Reynard-TrollStore.tipa")
+    parser.add_argument("--out", required=True, help="output directory")
+    parser.add_argument("--dylib", required=True, help="compiled libMuseDock.dylib")
+    parser.add_argument("--entitlements", required=True, help="entitlements template directory")
+    parser.add_argument("--bundle-id", default=DEFAULT_BUNDLE_ID)
+    parser.add_argument("--display-name", default=DEFAULT_DISPLAY)
+    parser.add_argument("--output-name", default="Muse.ipa")
+    parser.add_argument("--ldid", default="ldid")
+    parser.add_argument("--skip-sign", action="store_true", help="only for local structural testing")
+    parser.add_argument("--workdir", default=None, help="optional ASCII temp dir for LIEF")
+    args = parser.parse_args()
+
+    reynard = Path(args.reynard)
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dylib_bytes = Path(args.dylib).read_bytes()
+    ent_dir = Path(args.entitlements)
+    main_tpl = (ent_dir / "Reynard.private.entitlements").read_text(encoding="utf-8")
+    helper_tpl = (ent_dir / "Reynard-Helper.private.entitlements").read_text(encoding="utf-8")
+    openin_tpl = (ent_dir / "OpenIn.entitlements").read_text(encoding="utf-8")
+    ldid = args.ldid
+    bundle_id = args.bundle_id
+    display = args.display_name
+
+    with zipfile.ZipFile(reynard) as zin:
+        names = set(zin.namelist())
+        required = {MAIN_BIN, MAIN_PLIST, HELPER_BIN, HELPER_PLIST, OPENIN_BIN, OPENIN_PLIST}
+        missing = required - names
+        if missing:
+            raise SystemExit("Reynard tipa missing expected entries: %s" % sorted(missing))
+
+        with tempfile.TemporaryDirectory(prefix="muse_one_", dir=args.workdir) as td:
+            td_path = Path(td)
+
+            main_path = td_path / "Reynard"
+            main_path.write_bytes(zin.read(MAIN_BIN))
+            inject_dylib(main_path)
+            if not args.skip_sign:
+                sign_with_ldid(ldid, main_path, main_tpl, bundle_id)
+            main_bytes = main_path.read_bytes()
+
+            helper_path = td_path / "Helper"
+            helper_path.write_bytes(zin.read(HELPER_BIN))
+            if not args.skip_sign:
+                sign_with_ldid(ldid, helper_path, helper_tpl, bundle_id + ".Helper")
+            helper_bytes = helper_path.read_bytes()
+
+            openin_path = td_path / "OpenIn"
+            openin_path.write_bytes(zin.read(OPENIN_BIN))
+            if not args.skip_sign:
+                sign_with_ldid(ldid, openin_path, openin_tpl, bundle_id + ".OpenIn")
+            openin_bytes = openin_path.read_bytes()
+
+            modified = {
+                MAIN_BIN: main_bytes,
+                MAIN_PLIST: patch_main_plist(zin.read(MAIN_PLIST), bundle_id, display),
+                HELPER_BIN: helper_bytes,
+                HELPER_PLIST: patch_extension_plist(zin.read(HELPER_PLIST), bundle_id + ".Helper", "Muse Helper"),
+                OPENIN_BIN: openin_bytes,
+                OPENIN_PLIST: patch_extension_plist(zin.read(OPENIN_PLIST), bundle_id + ".OpenIn", "Open in Muse"),
+            }
+
+            out_path = out_dir / args.output_name
+            with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zout:
+                for info in zin.infolist():
+                    name = info.filename
+                    payload = modified.get(name)
+                    if payload is None:
+                        payload = zin.read(name)
+                    zi = zipfile.ZipInfo(name, date_time=info.date_time)
+                    zi.compress_type = info.compress_type
+                    zi.external_attr = info.external_attr
+                    zi.internal_attr = info.internal_attr
+                    zi.create_system = info.create_system
+                    zi.flag_bits = info.flag_bits
+                    zout.writestr(zi, payload)
+                zi = zipfile.ZipInfo(DYLIB_REL, date_time=(2026, 1, 1, 0, 0, 0))
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zi.create_system = 3
+                zi.external_attr = 0o100755 << 16
+                zout.writestr(zi, dylib_bytes)
+
+            print(f"wrote {out_path} ({out_path.stat().st_size / 1e6:.1f} MB)")
+
+
+if __name__ == "__main__":
+    main()
