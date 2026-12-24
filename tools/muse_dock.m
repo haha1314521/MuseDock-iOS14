@@ -50,6 +50,9 @@ static NSInteger MDClampSlot(NSInteger slot) {
 @property (nonatomic, readonly) NSInteger activeSlot;
 @property (nonatomic, readonly) NSString *applicationSupportPath;
 + (instancetype)shared;
+- (NSArray<NSNumber *> *)slotIDs;
+- (BOOL)canAddSlot;
+- (NSInteger)addSlot;
 - (NSString *)slotRootPath:(NSInteger)slot;
 - (NSString *)nameForSlot:(NSInteger)slot;
 - (NSString *)noteForSlot:(NSInteger)slot;
@@ -81,9 +84,55 @@ static NSInteger MDClampSlot(NSInteger slot) {
     return self;
 }
 
+- (NSArray<NSNumber *> *)slotIDs {
+    NSArray *raw = [[NSUserDefaults standardUserDefaults] arrayForKey:@"musedock.slots"];
+    NSMutableArray<NSNumber *> *slots = [NSMutableArray array];
+    if ([raw isKindOfClass:[NSArray class]]) {
+        for (id item in raw) {
+            NSInteger value = [item integerValue];
+            if (value >= 1 && value <= kMDSlotCount && ![slots containsObject:@(value)]) {
+                [slots addObject:@(value)];
+            }
+        }
+    }
+    if (slots.count == 0) {
+        [slots addObject:@1];
+    }
+    return slots;
+}
+
+- (BOOL)canAddSlot {
+    return [self slotIDs].count < (NSUInteger)kMDSlotCount;
+}
+
+- (NSInteger)addSlot {
+    NSArray<NSNumber *> *slots = [self slotIDs];
+    if (slots.count >= (NSUInteger)kMDSlotCount) {
+        return 0;
+    }
+    for (NSInteger candidate = 1; candidate <= kMDSlotCount; candidate++) {
+        if (![slots containsObject:@(candidate)]) {
+            NSMutableArray<NSNumber *> *next = [slots mutableCopy];
+            [next addObject:@(candidate)];
+            [next sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+                return [a compare:b];
+            }];
+            NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+            [defaults setObject:next forKey:@"musedock.slots"];
+            [defaults synchronize];
+            return candidate;
+        }
+    }
+    return 0;
+}
+
 - (NSInteger)activeSlot {
-    NSInteger slot = [[NSUserDefaults standardUserDefaults] integerForKey:kMDActiveSlotKey];
-    return MDClampSlot(slot);
+    NSInteger slot = MDClampSlot([[NSUserDefaults standardUserDefaults] integerForKey:kMDActiveSlotKey]);
+    NSArray<NSNumber *> *slots = [self slotIDs];
+    if ([slots containsObject:@(slot)]) {
+        return slot;
+    }
+    return slots.firstObject.integerValue;
 }
 
 - (void)setActiveSlot:(NSInteger)slot {
@@ -236,6 +285,7 @@ static void MDPrepareSlot(NSInteger slot) {
 @property (nonatomic, strong) UIButton *editButton;
 @property (nonatomic, copy) void (^onEdit)(void);
 - (void)configureWithSlot:(NSInteger)slot name:(NSString *)name note:(NSString *)note active:(BOOL)active glyph:(NSString *)glyph usageText:(NSString *)usageText usageColor:(UIColor *)usageColor online:(BOOL)online;
+- (void)configureAsAddCell;
 @end
 
 @implementation MDAccountCell
@@ -316,6 +366,7 @@ static void MDPrepareSlot(NSInteger slot) {
     self.subtitleLabel.text = note.length > 0 ? note : @"独立 Gecko 登录环境";
     self.usageLabel.text = usageText;
     self.usageLabel.textColor = usageColor;
+    self.onlineDot.hidden = NO;
     self.onlineDot.backgroundColor = online ? MDColorHex(MD_GREEN, 1.0) : MDColorHex(0x4A4F57, 1.0);
     self.onlineDot.layer.borderColor = (active ? MDColorHex(MD_ROW_ACTIVE, 1.0) : MDColorHex(MD_CARD_BG, 1.0)).CGColor;
 
@@ -329,6 +380,24 @@ static void MDPrepareSlot(NSInteger slot) {
     self.avatarLabel.textColor = active ? MDColorHex(MD_BLUE, 1.0) : MDColorHex(MD_TEXT_PRIMARY, 1.0);
     self.badgeLabel.hidden = !active;
     self.editButton.hidden = NO;
+}
+
+- (void)configureAsAddCell {
+    self.avatarLabel.text = @"+";
+    self.titleLabel.text = @"新增账号";
+    self.subtitleLabel.text = @"创建独立 Gecko 登录环境";
+    self.usageLabel.text = [NSString stringWithFormat:@"最多 %ld 个账号", (long)kMDSlotCount];
+    self.usageLabel.textColor = MDColorHex(MD_TEXT_DIM, 1.0);
+    self.onlineDot.hidden = YES;
+    self.badgeLabel.hidden = YES;
+    self.editButton.hidden = YES;
+    self.cardView.backgroundColor = MDColorHex(0x151922, 1.0);
+    self.cardView.layer.borderWidth = 0.8;
+    self.cardView.layer.borderColor = MDColorHex(MD_LINE, 1.0).CGColor;
+    self.avatarView.backgroundColor = MDColorHex(MD_TILE_BG, 1.0);
+    self.avatarView.layer.borderWidth = 0.8;
+    self.avatarView.layer.borderColor = MDColorHex(MD_LINE, 1.0).CGColor;
+    self.avatarLabel.textColor = MDColorHex(MD_BLUE, 1.0);
 }
 
 - (void)layoutSubviews {
@@ -417,6 +486,16 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
 
     self.proxyButton = [UIButton buttonWithType:UIButtonTypeCustom];
     [self.proxyButton setImage:[UIImage systemImageNamed:@"globe"] forState:UIControlStateNormal];
+    [self.proxyButton setTitle:@"代理" forState:UIControlStateNormal];
+    self.proxyButton.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    self.proxyButton.contentEdgeInsets = UIEdgeInsetsMake(0, 8.0, 0, 8.0);
+    self.proxyButton.imageEdgeInsets = UIEdgeInsetsMake(0, -2.0, 0, 2.0);
+    self.proxyButton.titleEdgeInsets = UIEdgeInsetsMake(0, 2.0, 0, -2.0);
+    self.proxyButton.backgroundColor = MDColorHex(MD_CARD_BG, 1.0);
+    self.proxyButton.layer.cornerRadius = 9.0;
+    self.proxyButton.layer.borderWidth = 0.8;
+    self.proxyButton.layer.borderColor = MDColorHex(MD_LINE, 1.0).CGColor;
+    [self.proxyButton setTitleColor:MDColorHex(MD_TEXT_MUTED, 1.0) forState:UIControlStateNormal];
     self.proxyButton.accessibilityLabel = @"代理设置";
     [self.proxyButton addTarget:self action:@selector(openProxySettings) forControlEvents:UIControlEventTouchUpInside];
     [self.panelView addSubview:self.proxyButton];
@@ -448,7 +527,7 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
     [self.panelView addSubview:self.tableView];
 
     self.footnoteLabel = [[UILabel alloc] init];
-    self.footnoteLabel.text = @"双指轻点刷新 · 双指右滑前进 · 双指左滑后退\n点账号即可切换 · 每个账号独立 Cookie / 登录态\n切换后应用会退出，重新打开桌面图标即生效";
+    self.footnoteLabel.text = @"双指轻点刷新 · 双指右滑前进 · 双指左滑后退\n点账号切换 · 底部「新增账号」创建独立环境\n切换后应用会退出，重新打开桌面图标即生效";
     self.footnoteLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
     self.footnoteLabel.textColor = MDColorHex(MD_TEXT_DIM, 1.0);
     self.footnoteLabel.textAlignment = NSTextAlignmentCenter;
@@ -467,10 +546,10 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
     if (@available(iOS 11.0, *)) {
         safe = self.view.safeAreaInsets;
     }
-    self.titleLabel.frame = CGRectMake(20.0, safe.top + 18.0, width - 112.0, 32.0);
+    self.titleLabel.frame = CGRectMake(20.0, safe.top + 18.0, width - 152.0, 32.0);
     self.subtitleLabel.frame = CGRectMake(20.0, safe.top + 52.0, width - 52.0, 18.0);
-    self.closeButton.frame = CGRectMake(width - 48.0, safe.top + 14.0, 36.0, 36.0);
-    self.proxyButton.frame = CGRectMake(width - 88.0, safe.top + 14.0, 36.0, 36.0);
+    self.closeButton.frame = CGRectMake(width - 46.0, safe.top + 14.0, 36.0, 36.0);
+    self.proxyButton.frame = CGRectMake(width - 118.0, safe.top + 16.0, 62.0, 32.0);
     self.sectionLabel.frame = CGRectMake(20.0, safe.top + 88.0, width - 40.0, 18.0);
 
     CGFloat footnoteHeight = 48.0;
@@ -495,8 +574,19 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
 
 - (void)refreshProxyIndicators {
     MDProxySettings *proxy = [MDProxySettings load];
-    self.proxyButton.tintColor = proxy.enabled ? MDColorHex(MD_BLUE, 1.0) : MDColorHex(MD_TEXT_MUTED, 1.0);
-    self.subtitleLabel.text = proxy.enabled ? @"10 个独立 Gecko 环境 · 代理已开启" : @"10 个独立 Gecko 环境 · 账号互不串号";
+    UIColor *proxyColor = proxy.enabled ? MDColorHex(MD_BLUE, 1.0) : MDColorHex(MD_TEXT_MUTED, 1.0);
+    self.proxyButton.tintColor = proxyColor;
+    [self.proxyButton setTitleColor:proxyColor forState:UIControlStateNormal];
+    [self.proxyButton setTitle:(proxy.enabled ? @"代理开" : @"代理") forState:UIControlStateNormal];
+    NSUInteger count = [MDStore shared].slotIDs.count;
+    self.subtitleLabel.text = [NSString stringWithFormat:@"%lu 个独立 Gecko 环境 · %@",
+                               (unsigned long)count,
+                               proxy.enabled ? @"代理已开启" : @"账号互不串号"];
+    self.sectionLabel.text = [NSString stringWithFormat:@"账号列表 (%lu/%ld)",
+                              (unsigned long)count, (long)kMDSlotCount];
+    if (self.isViewLoaded) {
+        [self.tableView reloadData];
+    }
 }
 
 - (void)openProxySettings {
@@ -540,7 +630,9 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return kMDSlotCount;
+    MDStore *store = [MDStore shared];
+    NSInteger count = (NSInteger)store.slotIDs.count;
+    return count + (store.canAddSlot ? 1 : 0);
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -550,7 +642,13 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
         cell = [[MDAccountCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:reuse];
     }
     MDStore *store = [MDStore shared];
-    NSInteger slot = indexPath.row + 1;
+    NSArray<NSNumber *> *slots = [store slotIDs];
+    if (indexPath.row >= (NSInteger)slots.count) {
+        [cell configureAsAddCell];
+        cell.onEdit = nil;
+        return cell;
+    }
+    NSInteger slot = slots[indexPath.row].integerValue;
     NSInteger active = store.activeSlot;
     NSString *name = [store nameForSlot:slot];
     NSString *note = [store noteForSlot:slot];
@@ -582,8 +680,13 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    NSInteger slot = indexPath.row + 1;
     MDStore *store = [MDStore shared];
+    NSArray<NSNumber *> *slots = [store slotIDs];
+    if (indexPath.row >= (NSInteger)slots.count) {
+        [self promptAddAccount];
+        return;
+    }
+    NSInteger slot = slots[indexPath.row].integerValue;
     if (slot == store.activeSlot) {
         [self close];
         return;
@@ -597,6 +700,41 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"退出并切换" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [store setActiveSlot:slot];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            exit(0);
+        });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)promptAddAccount {
+    MDStore *store = [MDStore shared];
+    if (!store.canAddSlot) {
+        return;
+    }
+    NSArray<NSNumber *> *slots = [store slotIDs];
+    NSInteger nextSlot = 0;
+    for (NSInteger candidate = 1; candidate <= kMDSlotCount; candidate++) {
+        if (![slots containsObject:@(candidate)]) {
+            nextSlot = candidate;
+            break;
+        }
+    }
+    if (nextSlot <= 0) {
+        return;
+    }
+    NSString *name = [NSString stringWithFormat:@"Muse 账号 %ld", (long)nextSlot];
+    NSString *message = [NSString stringWithFormat:@"将创建「%@」的独立 Gecko 环境并切换到该账号。应用会退出，重新点桌面图标打开即进入新账号。", name];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"新增账号"
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"新增并切换" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSInteger added = [store addSlot];
+        if (added <= 0) {
+            return;
+        }
+        [store setActiveSlot:added];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             exit(0);
         });
@@ -1166,6 +1304,41 @@ static UIViewController *MDTopPresenter(void) {
     return top;
 }
 
+static BOOL gMDBootstrapURLLaunched = NO;
+
+// v2.4 and earlier started on a blank tab (Reynard's initial tab ignores the
+// custom new-tab URL), which looked like a black screen once the toolbars were
+// hidden. Open Muse through Reynard's own reynard://?url= handler on the first
+// launch of each account so a fresh account lands on Muse / its login page.
+static void MDScheduleInitialURL(void) {
+    if (gMDBootstrapURLLaunched) {
+        return;
+    }
+    NSInteger slot = [MDStore shared].activeSlot;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *key = [NSString stringWithFormat:@"musedock.bootstrapURL.%ld", (long)slot];
+    if ([defaults boolForKey:key]) {
+        return;
+    }
+    gMDBootstrapURLLaunched = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSURL *url = [NSURL URLWithString:@"reynard://?url=https%3A%2F%2Fmuse.ai%2F"];
+        if (!url) {
+            gMDBootstrapURLLaunched = NO;
+            return;
+        }
+        [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:^(BOOL success) {
+            if (success) {
+                NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+                [d setBool:YES forKey:key];
+                [d synchronize];
+            } else {
+                gMDBootstrapURLLaunched = NO;
+            }
+        }];
+    });
+}
+
 static void MDInstallOverlay(void) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -1173,6 +1346,7 @@ static void MDInstallOverlay(void) {
         });
         return;
     }
+    MDScheduleInitialURL();
     if (gMDOverlayWindow) {
         return;
     }
