@@ -5,6 +5,7 @@
 #import <math.h>
 #import "muse_proxy.h"
 #import "muse_usage.h"
+#import "muse_fullscreen.h"
 
 // Single-app Muse multi-account support for Reynard (Gecko) on iOS 14+.
 //
@@ -1196,6 +1197,7 @@ static void MDInstallOverlay(void) {
     gMDRootController = [[MDRootController alloc] init];
     gMDOverlayWindow.rootViewController = gMDRootController;
     gMDOverlayWindow.hidden = NO;
+    MDInstallFullscreenChromeHider();
 }
 
 __attribute__((constructor))
