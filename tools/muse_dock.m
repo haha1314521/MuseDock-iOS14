@@ -115,6 +115,61 @@ static void MDRelaunchApplication(void) {
     exit(0);
 }
 
+static UIWindow *MDMainReynardWindowForFocus(void) {
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.hidden || window.windowLevel > UIWindowLevelNormal) {
+                continue;
+            }
+            UIViewController *vc = window.rootViewController;
+            if ([NSStringFromClass([vc class]) containsString:@"BrowserViewController"]) {
+                return window;
+            }
+        }
+    }
+    return nil;
+}
+
+static BOOL MDOverlayHasPresentedViewController(void) {
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.windowLevel <= UIWindowLevelNormal) {
+                continue;
+            }
+            UIViewController *vc = window.rootViewController;
+            if ([NSStringFromClass([vc class]) containsString:@"MDRootController"] && vc.presentedViewController) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+// Gecko/Reynard only restores web-content keyboard focus when its own window
+// is the key window. Keep the main browser window key while no overlay sheet
+// is presented so tapping inputs on login/Muse can raise the keyboard.
+static void MDEnsureMainReynardWindowIsKey(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MDEnsureMainReynardWindowIsKey();
+        });
+        return;
+    }
+    if (MDOverlayHasPresentedViewController()) {
+        return;
+    }
+    UIWindow *mainWindow = MDMainReynardWindowForFocus();
+    if (mainWindow && !mainWindow.isKeyWindow) {
+        [mainWindow makeKeyWindow];
+    }
+}
+
 static void MDApplyStoredAppearance(void) {
     NSString *mode = [[NSUserDefaults standardUserDefaults] stringForKey:@"musedock.appearance"];
     UIUserInterfaceStyle style = UIUserInterfaceStyleUnspecified;
@@ -1857,7 +1912,9 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
     if (self.navigationController.viewControllers.count > 1) {
         [self.navigationController popViewControllerAnimated:YES];
     } else {
-        [self dismissViewControllerAnimated:YES completion:nil];
+        [self dismissViewControllerAnimated:YES completion:^{
+            MDEnsureMainReynardWindowIsKey();
+        }];
     }
 }
 
@@ -2040,7 +2097,11 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
 }
 
 - (void)doneTapped {
-    [self dismissViewControllerAnimated:YES completion:nil];
+    __weak typeof(self) weakSelf = self;
+    [self dismissViewControllerAnimated:YES completion:^{
+        MDEnsureMainReynardWindowIsKey();
+        (void)weakSelf;
+    }];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -2378,6 +2439,7 @@ static void MDScheduleInitialURL(void);
 @property (nonatomic, strong) UIButton *loadingRetryButton;
 @property (nonatomic, strong) NSTimer *loadingTimer;
 @property (nonatomic, assign) BOOL loadingFinished;
+@property (nonatomic, strong) NSTimer *keyGuardTimer;
 @end
 
 @implementation MDRootController
@@ -2413,10 +2475,30 @@ static void MDScheduleInitialURL(void);
     [self refreshBar];
     [self setupLoadingOverlay];
     [self beginLoadingOverlay];
+
+    __weak typeof(self) weakKeySelf = self;
+    self.keyGuardTimer = [NSTimer timerWithTimeInterval:0.5
+                                                 repeats:YES
+                                                   block:^(NSTimer *timer) {
+        __strong typeof(weakKeySelf) strongSelf = weakKeySelf;
+        if (!strongSelf) {
+            [timer invalidate];
+            return;
+        }
+        MDEnsureMainReynardWindowIsKey();
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:self.keyGuardTimer forMode:NSRunLoopCommonModes];
+    MDEnsureMainReynardWindowIsKey();
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    MDEnsureMainReynardWindowIsKey();
 }
 
 - (void)dealloc {
     [_loadingTimer invalidate];
+    [_keyGuardTimer invalidate];
 }
 
 - (void)setupLoadingOverlay {
@@ -2824,6 +2906,7 @@ static void MDScheduleInitialURL(void);
     if (self.presentedViewController) {
         return;
     }
+    [self.view.window makeKeyWindow];
     MDEditAccountViewController *edit = [[MDEditAccountViewController alloc] initWithSlot:slot];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:edit];
     MDConfigureDarkNavigation(nav);
@@ -2835,6 +2918,7 @@ static void MDScheduleInitialURL(void);
     if (self.presentedViewController) {
         return;
     }
+    [self.view.window makeKeyWindow];
     MDSettingsViewController *settings = [[MDSettingsViewController alloc] init];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settings];
     MDConfigureDarkNavigation(nav);
@@ -3061,6 +3145,7 @@ static void MDInstallOverlay(void) {
         return;
     }
     MDScheduleInitialURL();
+    MDEnsureMainReynardWindowIsKey();
     if (gMDOverlayWindow) {
         return;
     }
@@ -3085,6 +3170,7 @@ static void MDInstallOverlay(void) {
     gMDRootController = [[MDRootController alloc] init];
     gMDOverlayWindow.rootViewController = gMDRootController;
     gMDOverlayWindow.hidden = NO;
+    MDEnsureMainReynardWindowIsKey();
     MDApplyStoredAppearance();
     MDInstallFullscreenChromeHider();
 }
