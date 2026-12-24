@@ -39,6 +39,22 @@ static UIColor *MDColorHex(uint32_t hex, CGFloat alpha) {
 #define MD_TILE_BG       0x252932
 #define MD_FAB_BG        0x1A1F2A
 
+static UIColor *MDColorFromHexString(NSString *hex, CGFloat alpha) {
+    NSString *clean = [[(hex ?: @"") stringByReplacingOccurrencesOfString:@"#" withString:@""] uppercaseString];
+    unsigned int value = 0x3D7FFF;
+    if (clean.length == 6) {
+        NSScanner *scanner = [NSScanner scannerWithString:clean];
+        unsigned int parsed = 0;
+        if ([scanner scanHexInt:&parsed]) {
+            value = parsed;
+        }
+    }
+    return MDColorHex(value, alpha);
+}
+
+static BOOL MDEnsureDirectory(NSString *path);
+static NSString * const MDStoreDidChangeNotification = @"MuseDockStoreDidChange";
+
 static NSInteger MDClampSlot(NSInteger slot) {
     if (slot < 1 || slot > kMDSlotCount) {
         return 1;
@@ -58,6 +74,12 @@ static NSInteger MDClampSlot(NSInteger slot) {
 - (NSString *)noteForSlot:(NSInteger)slot;
 - (NSString *)glyphForSlot:(NSInteger)slot name:(NSString *)name;
 - (void)setName:(NSString *)name forSlot:(NSInteger)slot;
+- (NSString *)accentHexForSlot:(NSInteger)slot;
+- (void)setAccentHex:(NSString *)hex forSlot:(NSInteger)slot;
+- (NSString *)avatarPathForSlot:(NSInteger)slot;
+- (nullable UIImage *)avatarImageForSlot:(NSInteger)slot;
+- (void)saveAvatarImage:(nullable UIImage *)image forSlot:(NSInteger)slot;
+- (void)removeSlot:(NSInteger)slot;
 - (void)setActiveSlot:(NSInteger)slot;
 @end
 
@@ -182,6 +204,99 @@ static NSInteger MDClampSlot(NSInteger slot) {
         [defaults setObject:name forKey:key];
     }
     [defaults synchronize];
+}
+
+- (NSString *)accentHexForSlot:(NSInteger)slot {
+    NSArray<NSString *> *palette = @[@"3D7FFF", @"34C759", @"AF52DE", @"FF9F0A", @"FF375F",
+                                     @"5AC8FA", @"FFD60A", @"FF453A", @"30D158", @"64D2FF"];
+    NSString *key = [NSString stringWithFormat:@"musedock.accent.%ld", (long)slot];
+    NSString *value = [[NSUserDefaults standardUserDefaults] stringForKey:key];
+    if (value.length == 6) {
+        return value;
+    }
+    NSUInteger idx = (NSUInteger)MAX(0, slot - 1) % palette.count;
+    return palette[idx];
+}
+
+- (void)setAccentHex:(NSString *)hex forSlot:(NSInteger)slot {
+    NSString *key = [NSString stringWithFormat:@"musedock.accent.%ld", (long)slot];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *clean = [[hex stringByReplacingOccurrencesOfString:@"#" withString:@""] uppercaseString];
+    if (clean.length == 6) {
+        [defaults setObject:clean forKey:key];
+    } else {
+        [defaults removeObjectForKey:key];
+    }
+    [defaults synchronize];
+}
+
+- (NSString *)avatarPathForSlot:(NSInteger)slot {
+    return [[self slotRootPath:slot] stringByAppendingPathComponent:@"avatar.jpg"];
+}
+
+- (nullable UIImage *)avatarImageForSlot:(NSInteger)slot {
+    NSString *path = [self avatarPathForSlot:slot];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        return nil;
+    }
+    return [UIImage imageWithContentsOfFile:path];
+}
+
+- (void)saveAvatarImage:(nullable UIImage *)image forSlot:(NSInteger)slot {
+    NSString *path = [self avatarPathForSlot:slot];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (!image) {
+        [fm removeItemAtPath:path error:nil];
+        return;
+    }
+    MDEnsureDirectory([path stringByDeletingLastPathComponent]);
+    // Normalize to a square so the circular avatar crop is consistent.
+    CGFloat side = MIN(image.size.width, image.size.height);
+    CGRect crop = CGRectMake((image.size.width - side) / 2.0, (image.size.height - side) / 2.0, side, side);
+    UIImage *squared = image;
+    if (side > 0 && CGImageCreateWithImageInRect(image.CGImage, crop)) {
+        CGImageRef cg = CGImageCreateWithImageInRect(image.CGImage, crop);
+        if (cg) {
+            squared = [UIImage imageWithCGImage:cg scale:image.scale orientation:image.imageOrientation];
+            CGImageRelease(cg);
+        }
+    }
+    NSData *data = UIImageJPEGRepresentation(squared, 0.85);
+    [data writeToFile:path atomically:YES];
+}
+
+- (void)removeSlot:(NSInteger)slot {
+    NSArray<NSNumber *> *slots = [self slotIDs];
+    if (slots.count <= 1 || ![slots containsObject:@(slot)]) {
+        return;
+    }
+    NSMutableArray<NSNumber *> *next = [slots mutableCopy];
+    [next removeObject:@(slot)];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setObject:next forKey:@"musedock.slots"];
+    if ([self activeSlot] == slot) {
+        [self setActiveSlot:next.firstObject.integerValue];
+    }
+    NSArray<NSString *> *keys = @[
+        [NSString stringWithFormat:@"musedock.name.%ld", (long)slot],
+        [NSString stringWithFormat:@"musedock.note.%ld", (long)slot],
+        [NSString stringWithFormat:@"musedock.accent.%ld", (long)slot],
+        [NSString stringWithFormat:@"musedock.bootstrapURL.%ld", (long)slot],
+        [NSString stringWithFormat:@"musedock.usage.value.%ld", (long)slot],
+        [NSString stringWithFormat:@"musedock.usage.has.%ld", (long)slot],
+        [NSString stringWithFormat:@"musedock.online.value.%ld", (long)slot],
+        [NSString stringWithFormat:@"musedock.online.has.%ld", (long)slot],
+    ];
+    for (NSString *key in keys) {
+        [defaults removeObjectForKey:key];
+    }
+    [defaults synchronize];
+    NSString *root = [self slotRootPath:slot];
+    [[NSFileManager defaultManager] removeItemAtPath:root error:nil];
+    [[NSNotificationCenter defaultCenter] postNotificationName:MDStoreDidChangeNotification object:nil];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] postNotificationName:MDStoreDidChangeNotification object:nil];
+    });
 }
 
 @end
@@ -1073,6 +1188,10 @@ static NSString *MDTrimText(NSString *value) {
 
 - (void)close {
     [self.view endEditing:YES];
+    if (self.navigationController.viewControllers.count > 1) {
+        [self.navigationController popViewControllerAnimated:YES];
+        return;
+    }
     UIViewController *target = self.navigationController ?: self;
     [target dismissViewControllerAnimated:YES completion:nil];
 }
@@ -1142,14 +1261,770 @@ static NSString *MDTrimText(NSString *value) {
 
 @end
 
+static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UILabel *label, NSInteger slot) {
+    MDStore *store = [MDStore shared];
+    UIColor *accent = MDColorFromHexString([store accentHexForSlot:slot], 1.0);
+    circleView.backgroundColor = [accent colorWithAlphaComponent:0.82];
+    UIImage *image = [store avatarImageForSlot:slot];
+    if (image) {
+        imageView.hidden = NO;
+        imageView.image = image;
+        label.hidden = YES;
+    } else {
+        imageView.hidden = YES;
+        label.hidden = NO;
+        NSString *name = [store nameForSlot:slot];
+        label.text = [store glyphForSlot:slot name:name];
+    }
+}
+
+#pragma mark - Edit account
+
+@interface MDEditAccountViewController : UIViewController <UITextFieldDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate>
+- (instancetype)initWithSlot:(NSInteger)slot;
+@end
+
+@interface MDEditAccountViewController ()
+@property (nonatomic, assign) NSInteger slot;
+@property (nonatomic, strong) UIView *avatarPreview;
+@property (nonatomic, strong) UIImageView *avatarImageView;
+@property (nonatomic, strong) UILabel *avatarInitialLabel;
+@property (nonatomic, strong) UITextField *nameField;
+@property (nonatomic, strong) UIButton *removeAvatarButton;
+@property (nonatomic, strong) NSMutableArray<UIButton *> *colorButtons;
+@property (nonatomic, copy) NSArray<NSString *> *colors;
+@property (nonatomic, copy) NSString *selectedHex;
+@property (nonatomic, strong) UIImage *pickedImage;
+@property (nonatomic, assign) BOOL avatarChanged;
+@property (nonatomic, assign) BOOL avatarRemoved;
+@end
+
+@implementation MDEditAccountViewController
+
+- (instancetype)initWithSlot:(NSInteger)slot {
+    if ((self = [super initWithNibName:nil bundle:nil])) {
+        _slot = slot;
+        _colors = @[@"3D7FFF", @"34C759", @"AF52DE", @"FF9F0A", @"FF375F",
+                    @"5AC8FA", @"FFD60A", @"FF453A", @"30D158", @"64D2FF"];
+        _colorButtons = [NSMutableArray array];
+        _selectedHex = [[MDStore shared] accentHexForSlot:slot];
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = MDColorHex(MD_BG, 1.0);
+    self.navigationItem.title = @"编辑账号";
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"取消"
+                                                                             style:UIBarButtonItemStylePlain
+                                                                            target:self
+                                                                            action:@selector(cancelTapped)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"保存"
+                                                                              style:UIBarButtonItemStyleDone
+                                                                             target:self
+                                                                             action:@selector(saveTapped)];
+    self.navigationItem.rightBarButtonItem.tintColor = MDColorHex(MD_BLUE, 1.0);
+
+    UIScrollView *scrollView = [[UIScrollView alloc] init];
+    scrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    scrollView.alwaysBounceVertical = YES;
+    scrollView.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+    [self.view addSubview:scrollView];
+    [NSLayoutConstraint activateConstraints:@[
+        [scrollView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [scrollView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [scrollView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [scrollView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+    ]];
+
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentFill;
+    stack.spacing = 12.0;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [scrollView addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.topAnchor constant:16.0],
+        [stack.bottomAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.bottomAnchor constant:-24.0],
+        [stack.leadingAnchor constraintEqualToAnchor:scrollView.frameLayoutGuide.leadingAnchor constant:18.0],
+        [stack.trailingAnchor constraintEqualToAnchor:scrollView.frameLayoutGuide.trailingAnchor constant:-18.0],
+    ]];
+
+    UIView *avatarWrap = [[UIView alloc] init];
+    avatarWrap.translatesAutoresizingMaskIntoConstraints = NO;
+    [avatarWrap.heightAnchor constraintEqualToConstant:106.0].active = YES;
+    [stack addArrangedSubview:avatarWrap];
+
+    self.avatarPreview = [[UIView alloc] init];
+    self.avatarPreview.translatesAutoresizingMaskIntoConstraints = NO;
+    self.avatarPreview.layer.cornerRadius = 48.0;
+    self.avatarPreview.layer.masksToBounds = YES;
+    self.avatarPreview.layer.borderWidth = 2.5;
+    [avatarWrap addSubview:self.avatarPreview];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.avatarPreview.centerXAnchor constraintEqualToAnchor:avatarWrap.centerXAnchor],
+        [self.avatarPreview.centerYAnchor constraintEqualToAnchor:avatarWrap.centerYAnchor],
+        [self.avatarPreview.widthAnchor constraintEqualToConstant:96.0],
+        [self.avatarPreview.heightAnchor constraintEqualToConstant:96.0],
+    ]];
+
+    self.avatarImageView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    self.avatarImageView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.avatarImageView.contentMode = UIViewContentModeScaleAspectFill;
+    self.avatarImageView.layer.cornerRadius = 48.0;
+    self.avatarImageView.layer.masksToBounds = YES;
+    [self.avatarPreview addSubview:self.avatarImageView];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.avatarImageView.topAnchor constraintEqualToAnchor:self.avatarPreview.topAnchor],
+        [self.avatarImageView.bottomAnchor constraintEqualToAnchor:self.avatarPreview.bottomAnchor],
+        [self.avatarImageView.leadingAnchor constraintEqualToAnchor:self.avatarPreview.leadingAnchor],
+        [self.avatarImageView.trailingAnchor constraintEqualToAnchor:self.avatarPreview.trailingAnchor],
+    ]];
+
+    self.avatarInitialLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.avatarInitialLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.avatarInitialLabel.textAlignment = NSTextAlignmentCenter;
+    self.avatarInitialLabel.font = [UIFont systemFontOfSize:38 weight:UIFontWeightBold];
+    self.avatarInitialLabel.textColor = [UIColor whiteColor];
+    [self.avatarPreview addSubview:self.avatarInitialLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.avatarInitialLabel.centerXAnchor constraintEqualToAnchor:self.avatarPreview.centerXAnchor],
+        [self.avatarInitialLabel.centerYAnchor constraintEqualToAnchor:self.avatarPreview.centerYAnchor],
+    ]];
+
+    UIButton *pickButton = [self actionButtonWithTitle:@"从相册选头像"
+                                                  image:@"photo.on.rectangle"
+                                             background:MDColorHex(MD_CARD_BG, 1.0)
+                                              titleColor:MDColorHex(MD_TEXT_PRIMARY, 1.0)];
+    [pickButton addTarget:self action:@selector(pickPhotoTapped) forControlEvents:UIControlEventTouchUpInside];
+    [stack addArrangedSubview:pickButton];
+
+    self.removeAvatarButton = [self actionButtonWithTitle:@"使用默认头像"
+                                                     image:nil
+                                                background:MDColorHex(MD_CARD_BG, 1.0)
+                                                 titleColor:MDColorHex(MD_BLUE, 1.0)];
+    [self.removeAvatarButton addTarget:self action:@selector(removeAvatarTapped) forControlEvents:UIControlEventTouchUpInside];
+    [stack addArrangedSubview:self.removeAvatarButton];
+
+    [stack addArrangedSubview:[self captionLabel:@"账号名称"]];
+    UITextField *nameField = [[UITextField alloc] init];
+    nameField.translatesAutoresizingMaskIntoConstraints = NO;
+    nameField.backgroundColor = MDColorHex(MD_CARD_BG, 1.0);
+    nameField.textColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+    nameField.tintColor = MDColorHex(MD_BLUE, 1.0);
+    nameField.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    nameField.layer.cornerRadius = 12.0;
+    nameField.layer.borderWidth = 0.8;
+    nameField.layer.borderColor = MDColorHex(MD_LINE, 1.0).CGColor;
+    nameField.attributedPlaceholder = [[NSAttributedString alloc] initWithString:@"账号名称"
+                                                                      attributes:@{NSForegroundColorAttributeName: MDColorHex(MD_TEXT_DIM, 1.0)}];
+    nameField.autocorrectionType = UITextAutocorrectionTypeNo;
+    nameField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    nameField.returnKeyType = UIReturnKeyDone;
+    nameField.delegate = self;
+    nameField.text = [[MDStore shared] nameForSlot:self.slot];
+    UIView *padding = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12.0, 46.0)];
+    nameField.leftView = padding;
+    nameField.leftViewMode = UITextFieldViewModeAlways;
+    [nameField.heightAnchor constraintEqualToConstant:46.0].active = YES;
+    [nameField addTarget:self action:@selector(nameChanged) forControlEvents:UIControlEventEditingChanged];
+    self.nameField = nameField;
+    [stack addArrangedSubview:nameField];
+
+    [stack addArrangedSubview:[self captionLabel:@"头像环颜色"]];
+    UIScrollView *colorScroll = [[UIScrollView alloc] init];
+    colorScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    colorScroll.showsHorizontalScrollIndicator = NO;
+    colorScroll.alwaysBounceHorizontal = YES;
+    [colorScroll.heightAnchor constraintEqualToConstant:44.0].active = YES;
+    UIStackView *colorRow = [[UIStackView alloc] init];
+    colorRow.translatesAutoresizingMaskIntoConstraints = NO;
+    colorRow.axis = UILayoutConstraintAxisHorizontal;
+    colorRow.alignment = UIStackViewAlignmentCenter;
+    colorRow.spacing = 12.0;
+    [colorScroll addSubview:colorRow];
+    [NSLayoutConstraint activateConstraints:@[
+        [colorRow.topAnchor constraintEqualToAnchor:colorScroll.contentLayoutGuide.topAnchor],
+        [colorRow.bottomAnchor constraintEqualToAnchor:colorScroll.contentLayoutGuide.bottomAnchor],
+        [colorRow.leadingAnchor constraintEqualToAnchor:colorScroll.contentLayoutGuide.leadingAnchor],
+        [colorRow.trailingAnchor constraintEqualToAnchor:colorScroll.contentLayoutGuide.trailingAnchor],
+        [colorRow.heightAnchor constraintEqualToAnchor:colorScroll.frameLayoutGuide.heightAnchor],
+    ]];
+    [self.colorButtons removeAllObjects];
+    [self.colors enumerateObjectsUsingBlock:^(NSString *hex, NSUInteger idx, BOOL *stop) {
+        UIButton *colorButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        colorButton.translatesAutoresizingMaskIntoConstraints = NO;
+        colorButton.backgroundColor = MDColorFromHexString(hex, 1.0);
+        colorButton.layer.cornerRadius = 17.0;
+        colorButton.layer.borderColor = [UIColor whiteColor].CGColor;
+        colorButton.tag = (NSInteger)idx;
+        [colorButton.widthAnchor constraintEqualToConstant:34.0].active = YES;
+        [colorButton.heightAnchor constraintEqualToConstant:34.0].active = YES;
+        [colorButton addTarget:self action:@selector(colorTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [colorRow addArrangedSubview:colorButton];
+        [self.colorButtons addObject:colorButton];
+    }];
+    [stack addArrangedSubview:colorScroll];
+
+    if ([MDStore shared].slotIDs.count > 1) {
+        UIButton *deleteButton = [self actionButtonWithTitle:@"删除账号"
+                                                       image:@"trash"
+                                                  background:MDColorHex(MD_CARD_BG, 1.0)
+                                                   titleColor:MDColorHex(0xFF453A, 1.0)];
+        [deleteButton addTarget:self action:@selector(deleteTapped) forControlEvents:UIControlEventTouchUpInside];
+        [stack addArrangedSubview:deleteButton];
+        UILabel *deleteNote = [[UILabel alloc] init];
+        deleteNote.text = @"删除会清除该账号的独立登录数据（Cookie / 缓存 / 标签页），无法恢复。";
+        deleteNote.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+        deleteNote.textColor = MDColorHex(MD_TEXT_DIM, 1.0);
+        deleteNote.numberOfLines = 0;
+        [stack addArrangedSubview:deleteNote];
+    }
+
+    UILabel *footnote = [[UILabel alloc] init];
+    footnote.text = @"头像、名称和颜色只保存在本机；每个账号仍使用独立的 Gecko 环境。";
+    footnote.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+    footnote.textColor = MDColorHex(MD_TEXT_DIM, 1.0);
+    footnote.numberOfLines = 0;
+    [stack addArrangedSubview:footnote];
+
+    [self updateAvatarPreview];
+}
+
+- (UILabel *)captionLabel:(NSString *)text {
+    UILabel *label = [[UILabel alloc] init];
+    label.text = text;
+    label.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    label.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+    return label;
+}
+
+- (UIButton *)actionButtonWithTitle:(NSString *)title image:(NSString *)imageName background:(UIColor *)background titleColor:(UIColor *)titleColor {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [button setTitle:title forState:UIControlStateNormal];
+    [button setTitleColor:titleColor forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    button.backgroundColor = background;
+    button.layer.cornerRadius = 12.0;
+    if (imageName.length > 0) {
+        [button setImage:[UIImage systemImageNamed:imageName] forState:UIControlStateNormal];
+        button.tintColor = titleColor;
+        button.imageEdgeInsets = UIEdgeInsetsMake(0, -4.0, 0, 4.0);
+        button.titleEdgeInsets = UIEdgeInsetsMake(0, 4.0, 0, -4.0);
+    }
+    [button.heightAnchor constraintEqualToConstant:46.0].active = YES;
+    return button;
+}
+
+- (UIImage *)currentAvatarImage {
+    if (self.avatarChanged) {
+        return self.avatarRemoved ? nil : self.pickedImage;
+    }
+    return [[MDStore shared] avatarImageForSlot:self.slot];
+}
+
+- (void)updateAvatarPreview {
+    UIColor *accent = MDColorFromHexString(self.selectedHex, 1.0);
+    self.avatarPreview.backgroundColor = [accent colorWithAlphaComponent:0.86];
+    self.avatarPreview.layer.borderColor = accent.CGColor;
+    UIImage *image = [self currentAvatarImage];
+    if (image) {
+        self.avatarImageView.image = image;
+        self.avatarImageView.hidden = NO;
+        self.avatarInitialLabel.hidden = YES;
+    } else {
+        self.avatarImageView.hidden = YES;
+        self.avatarInitialLabel.hidden = NO;
+        NSString *name = self.nameField.text;
+        if (name.length == 0) {
+            name = [[MDStore shared] nameForSlot:self.slot];
+        }
+        self.avatarInitialLabel.text = [[MDStore shared] glyphForSlot:self.slot name:name];
+    }
+    self.removeAvatarButton.hidden = (image == nil);
+    [self.colors enumerateObjectsUsingBlock:^(NSString *hex, NSUInteger idx, BOOL *stop) {
+        if (idx < self.colorButtons.count) {
+            UIButton *button = self.colorButtons[idx];
+            BOOL selected = [hex isEqualToString:self.selectedHex];
+            button.layer.borderWidth = selected ? 2.5 : 0.0;
+            button.alpha = selected ? 1.0 : 0.80;
+        }
+    }];
+}
+
+- (void)nameChanged {
+    [self updateAvatarPreview];
+}
+
+- (void)colorTapped:(UIButton *)sender {
+    if (sender.tag < 0 || sender.tag >= (NSInteger)self.colors.count) {
+        return;
+    }
+    self.selectedHex = self.colors[sender.tag];
+    [self updateAvatarPreview];
+}
+
+- (void)pickPhotoTapped {
+    [self.view endEditing:YES];
+    if (![UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypePhotoLibrary]) {
+        return;
+    }
+    UIImagePickerController *picker = [[UIImagePickerController alloc] init];
+    picker.sourceType = UIImagePickerControllerSourceTypePhotoLibrary;
+    picker.allowsEditing = YES;
+    picker.delegate = self;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)removeAvatarTapped {
+    self.avatarChanged = YES;
+    self.avatarRemoved = YES;
+    self.pickedImage = nil;
+    [self updateAvatarPreview];
+}
+
+- (void)imagePickerController:(UIImagePickerController *)picker didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> *)info {
+    UIImage *image = info[UIImagePickerControllerEditedImage] ?: info[UIImagePickerControllerOriginalImage];
+    [picker dismissViewControllerAnimated:YES completion:^{
+        if (image) {
+            self.pickedImage = image;
+            self.avatarChanged = YES;
+            self.avatarRemoved = NO;
+            [self updateAvatarPreview];
+        }
+    }];
+}
+
+- (void)imagePickerControllerDidCancel:(UIImagePickerController *)picker {
+    [picker dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)cancelTapped {
+    [self.view endEditing:YES];
+    [self closeSelf];
+}
+
+- (void)saveTapped {
+    [self.view endEditing:YES];
+    MDStore *store = [MDStore shared];
+    NSString *name = [self.nameField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (name.length == 0) {
+        name = [NSString stringWithFormat:@"Muse 账号 %ld", (long)self.slot];
+    }
+    [store setName:name forSlot:self.slot];
+    [store setAccentHex:self.selectedHex forSlot:self.slot];
+    if (self.avatarChanged) {
+        [store saveAvatarImage:(self.avatarRemoved ? nil : self.pickedImage) forSlot:self.slot];
+    }
+    [[NSNotificationCenter defaultCenter] postNotificationName:MDStoreDidChangeNotification object:nil];
+    [self closeSelf];
+}
+
+- (void)deleteTapped {
+    MDStore *store = [MDStore shared];
+    if (store.slotIDs.count <= 1) {
+        return;
+    }
+    NSString *name = [store nameForSlot:self.slot];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"删除账号？"
+                                                                   message:[NSString stringWithFormat:@"将删除「%@」及该账号的独立登录数据（Cookie / 缓存 / 标签页），无法恢复。", name]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        MDStore *s = [MDStore shared];
+        if (s.slotIDs.count <= 1) {
+            return;
+        }
+        BOOL wasActive = ([s activeSlot] == weakSelf.slot);
+        [s removeSlot:weakSelf.slot];
+        [[NSNotificationCenter defaultCenter] postNotificationName:MDStoreDidChangeNotification object:nil];
+        if (wasActive) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                exit(0);
+            });
+        } else {
+            [weakSelf closeSelf];
+        }
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)closeSelf {
+    if (self.navigationController.viewControllers.count > 1) {
+        [self.navigationController popViewControllerAnimated:YES];
+    } else {
+        [self dismissViewControllerAnimated:YES completion:nil];
+    }
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    return YES;
+}
+
+@end
+
+#pragma mark - Settings account cell
+
+@interface MDSettingsAccountCell : UITableViewCell
+@property (nonatomic, strong) UIView *circleView;
+@property (nonatomic, strong) UIImageView *avatarImageView;
+@property (nonatomic, strong) UILabel *avatarLabel;
+@property (nonatomic, strong) UILabel *nameLabel;
+@property (nonatomic, strong) UILabel *detailLabel;
+- (void)configureWithSlot:(NSInteger)slot;
+@end
+
+@implementation MDSettingsAccountCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    if ((self = [super initWithStyle:style reuseIdentifier:reuseIdentifier])) {
+        self.backgroundColor = MDColorHex(MD_CARD_BG, 1.0);
+        self.contentView.backgroundColor = [UIColor clearColor];
+        self.selectionStyle = UITableViewCellSelectionStyleDefault;
+        UIView *selected = [[UIView alloc] init];
+        selected.backgroundColor = MDColorHex(MD_ROW_ACTIVE, 1.0);
+        self.selectedBackgroundView = selected;
+
+        self.circleView = [[UIView alloc] init];
+        self.circleView.layer.cornerRadius = 19.0;
+        self.circleView.layer.masksToBounds = YES;
+        [self.contentView addSubview:self.circleView];
+
+        self.avatarImageView = [[UIImageView alloc] init];
+        self.avatarImageView.contentMode = UIViewContentModeScaleAspectFill;
+        self.avatarImageView.layer.cornerRadius = 19.0;
+        self.avatarImageView.layer.masksToBounds = YES;
+        [self.circleView addSubview:self.avatarImageView];
+
+        self.avatarLabel = [[UILabel alloc] init];
+        self.avatarLabel.textAlignment = NSTextAlignmentCenter;
+        self.avatarLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
+        self.avatarLabel.textColor = [UIColor whiteColor];
+        [self.circleView addSubview:self.avatarLabel];
+
+        self.nameLabel = [[UILabel alloc] init];
+        self.nameLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        self.nameLabel.textColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+        self.nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [self.contentView addSubview:self.nameLabel];
+
+        self.detailLabel = [[UILabel alloc] init];
+        self.detailLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+        self.detailLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+        self.detailLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [self.contentView addSubview:self.detailLabel];
+    }
+    return self;
+}
+
+- (void)configureWithSlot:(NSInteger)slot {
+    MDApplyAvatarToViews(self.circleView, self.avatarImageView, self.avatarLabel, slot);
+    MDStore *store = [MDStore shared];
+    self.nameLabel.text = [store nameForSlot:slot];
+    BOOL active = ([store activeSlot] == slot);
+    BOOL hasUsage = NO;
+    double percent = MDUsagePercentForSlot(slot, &hasUsage);
+    BOOL hasOnline = NO;
+    BOOL online = MDUsageOnlineForSlot(slot, &hasOnline);
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (active) {
+        [parts addObject:@"当前账号"];
+    }
+    if (hasUsage) {
+        [parts addObject:[NSString stringWithFormat:@"额度已用 %.0f%%", percent]];
+    } else {
+        [parts addObject:@"额度未获取"];
+    }
+    if (hasOnline) {
+        [parts addObject:(online ? @"在线" : @"离线")];
+    }
+    self.detailLabel.text = [parts componentsJoinedByString:@" · "];
+    self.detailLabel.textColor = (hasUsage && percent >= 90.0) ? MDColorHex(0xFF453A, 1.0) : MDColorHex(MD_TEXT_MUTED, 1.0);
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect bounds = self.contentView.bounds;
+    self.circleView.frame = CGRectMake(16.0, (bounds.size.height - 38.0) / 2.0, 38.0, 38.0);
+    self.avatarImageView.frame = self.circleView.bounds;
+    self.avatarLabel.frame = self.circleView.bounds;
+    CGFloat textX = 66.0;
+    CGFloat textWidth = MAX(0.0, bounds.size.width - textX - 36.0);
+    self.nameLabel.frame = CGRectMake(textX, 9.0, textWidth, 21.0);
+    self.detailLabel.frame = CGRectMake(textX, 31.0, textWidth, 17.0);
+}
+
+@end
+
+#pragma mark - Settings
+
+@interface MDSettingsViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@end
+
+@interface MDSettingsViewController ()
+@property (nonatomic, strong) UITableView *tableView;
+@end
+
+@implementation MDSettingsViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = MDColorHex(MD_BG, 1.0);
+    self.navigationItem.title = @"设置";
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"完成"
+                                                                              style:UIBarButtonItemStyleDone
+                                                                             target:self
+                                                                             action:@selector(doneTapped)];
+    self.navigationItem.rightBarButtonItem.tintColor = MDColorHex(MD_BLUE, 1.0);
+
+    UITableView *tableView = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
+    tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    tableView.backgroundColor = MDColorHex(MD_BG, 1.0);
+    tableView.separatorColor = MDColorHex(MD_LINE, 1.0);
+    tableView.dataSource = self;
+    tableView.delegate = self;
+    tableView.rowHeight = 58.0;
+    self.tableView = tableView;
+    [self.view addSubview:tableView];
+
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:self selector:@selector(reloadSettings) name:MDStoreDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(reloadSettings) name:MDProxySettingsDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(reloadSettings) name:MDUsageDidChangeNotification object:nil];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.tableView reloadData];
+}
+
+- (void)reloadSettings {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.isViewLoaded) {
+            [self.tableView reloadData];
+        }
+    });
+}
+
+- (void)doneTapped {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 2;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) {
+        return 1;
+    }
+    MDStore *store = [MDStore shared];
+    return (NSInteger)store.slotIDs.count + (store.canAddSlot ? 1 : 0);
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return section == 0 ? @"代理" : @"账号";
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0) {
+        return @"代理只对 App 内网页生效，保存后需退出并重新打开应用才会生效。";
+    }
+    return @"每个账号使用独立的 Gecko 数据目录，登录态与 Cookie 互不相通；点账号可编辑头像、名称和颜色，左滑可删除。";
+}
+
+- (void)tableView:(UITableView *)tableView willDisplayFooterView:(UIView *)view forSection:(NSInteger)section {
+    if ([view isKindOfClass:[UITableViewHeaderFooterView class]]) {
+        UITableViewHeaderFooterView *footer = (UITableViewHeaderFooterView *)view;
+        footer.textLabel.textColor = MDColorHex(MD_TEXT_DIM, 1.0);
+        footer.textLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+    }
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 1) {
+        NSInteger count = (NSInteger)[MDStore shared].slotIDs.count;
+        if (indexPath.row < count) {
+            return 60.0;
+        }
+    }
+    return 58.0;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    MDStore *store = [MDStore shared];
+    if (indexPath.section == 0) {
+        static NSString * const proxyReuse = @"MDProxyRow";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:proxyReuse];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:proxyReuse];
+            cell.backgroundColor = MDColorHex(MD_CARD_BG, 1.0);
+            cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+            cell.textLabel.textColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+            cell.detailTextLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+            cell.detailTextLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+            cell.tintColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+        }
+        cell.textLabel.text = @"代理配置";
+        MDProxySettings *proxy = [MDProxySettings load];
+        NSString *detail = nil;
+        if (proxy.enabled && [proxy isValid]) {
+            detail = [NSString stringWithFormat:@"%@ · %@:%ld · 已开启",
+                      proxy.type == MDProxyTypeSOCKS5 ? @"SOCKS5" : @"HTTP",
+                      proxy.host ?: @"",
+                      (long)proxy.port];
+            cell.detailTextLabel.textColor = MDColorHex(MD_BLUE, 1.0);
+        } else if (proxy.enabled) {
+            detail = @"配置不完整，代理未启用";
+            cell.detailTextLabel.textColor = MDColorHex(0xFF453A, 1.0);
+        } else {
+            detail = @"未开启 · 支持 HTTP / SOCKS5、账号密码与 TLS";
+            cell.detailTextLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+        }
+        cell.detailTextLabel.text = detail;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+
+    NSArray<NSNumber *> *slots = [store slotIDs];
+    if (indexPath.row < (NSInteger)slots.count) {
+        static NSString * const accountReuse = @"MDSettingsAccountCell";
+        MDSettingsAccountCell *cell = [tableView dequeueReusableCellWithIdentifier:accountReuse];
+        if (!cell) {
+            cell = [[MDSettingsAccountCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:accountReuse];
+        }
+        [cell configureWithSlot:slots[indexPath.row].integerValue];
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.tintColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+        return cell;
+    }
+
+    static NSString * const addReuse = @"MDAddAccountRow";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:addReuse];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:addReuse];
+        cell.backgroundColor = MDColorHex(MD_CARD_BG, 1.0);
+        cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        cell.textLabel.textColor = MDColorHex(MD_BLUE, 1.0);
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+        cell.detailTextLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+    }
+    cell.textLabel.text = @"＋ 新增账号";
+    cell.detailTextLabel.text = @"创建独立的 Gecko 登录环境";
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0) {
+        MDProxySettingsViewController *proxy = [[MDProxySettingsViewController alloc] init];
+        [self.navigationController pushViewController:proxy animated:YES];
+        return;
+    }
+    NSArray<NSNumber *> *slots = [[MDStore shared] slotIDs];
+    if (indexPath.row < (NSInteger)slots.count) {
+        MDEditAccountViewController *edit = [[MDEditAccountViewController alloc] initWithSlot:slots[indexPath.row].integerValue];
+        [self.navigationController pushViewController:edit animated:YES];
+        return;
+    }
+    [self promptAddAccount];
+}
+
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section != 1) {
+        return nil;
+    }
+    MDStore *store = [MDStore shared];
+    NSArray<NSNumber *> *slots = [store slotIDs];
+    if (indexPath.row >= (NSInteger)slots.count || slots.count <= 1) {
+        return nil;
+    }
+    NSInteger slot = slots[indexPath.row].integerValue;
+    UIContextualAction *deleteAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
+                                                                               title:@"删除"
+                                                                             handler:^(UIContextualAction *action, UIView *sourceView, void (^completionHandler)(BOOL)) {
+        completionHandler(YES);
+        [self confirmDeleteSlot:slot];
+    }];
+    return [UISwipeActionsConfiguration configurationWithActions:@[deleteAction]];
+}
+
+- (void)confirmDeleteSlot:(NSInteger)slot {
+    MDStore *store = [MDStore shared];
+    if (store.slotIDs.count <= 1) {
+        return;
+    }
+    NSString *name = [store nameForSlot:slot];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"删除账号？"
+                                                                   message:[NSString stringWithFormat:@"将删除「%@」及该账号的独立登录数据（Cookie / 缓存 / 标签页），无法恢复。", name]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        MDStore *s = [MDStore shared];
+        if (s.slotIDs.count <= 1) {
+            return;
+        }
+        BOOL wasActive = ([s activeSlot] == slot);
+        [s removeSlot:slot];
+        if (wasActive) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                exit(0);
+            });
+        } else if (weakSelf.isViewLoaded) {
+            [weakSelf.tableView reloadData];
+        }
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)promptAddAccount {
+    MDStore *store = [MDStore shared];
+    if (!store.canAddSlot) {
+        return;
+    }
+    NSArray<NSNumber *> *slots = [store slotIDs];
+    NSInteger nextSlot = 0;
+    for (NSInteger candidate = 1; candidate <= kMDSlotCount; candidate++) {
+        if (![slots containsObject:@(candidate)]) {
+            nextSlot = candidate;
+            break;
+        }
+    }
+    if (nextSlot <= 0) {
+        return;
+    }
+    NSString *name = [NSString stringWithFormat:@"Muse 账号 %ld", (long)nextSlot];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"新增账号"
+                                                                   message:[NSString stringWithFormat:@"将创建「%@」的独立 Gecko 环境并切换到该账号。应用会退出，重新点桌面图标打开即进入新账号。", name]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"新增并切换" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSInteger added = [store addSlot];
+        if (added <= 0) {
+            return;
+        }
+        [store setActiveSlot:added];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            exit(0);
+        });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+@end
+
 #pragma mark - Root overlay
 
-static UIViewController *MDTopPresenter(void);
-
 @interface MDRootController : UIViewController
-@property (nonatomic, strong) UIButton *pillButton;
-@property (nonatomic, strong) UILabel *pillAvatarLabel;
-@property (nonatomic, assign) CGPoint panStartCenter;
+@property (nonatomic, strong) UIVisualEffectView *barEffect;
+@property (nonatomic, strong) UIScrollView *barScrollView;
+@property (nonatomic, strong) NSArray<UIView *> *barItems;
 @end
 
 @implementation MDRootController
@@ -1160,114 +2035,353 @@ static UIViewController *MDTopPresenter(void);
     self.view.backgroundColor = [UIColor clearColor];
     self.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 
+    UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+    self.barEffect = [[UIVisualEffectView alloc] initWithEffect:blur];
+    self.barEffect.layer.cornerRadius = 30.0;
+    self.barEffect.layer.masksToBounds = YES;
+    self.barEffect.layer.borderWidth = 0.6;
+    self.barEffect.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.16].CGColor;
+    self.barEffect.contentView.backgroundColor = [UIColor colorWithWhite:0.03 alpha:0.35];
+    [self.view addSubview:self.barEffect];
+
+    self.barScrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    self.barScrollView.backgroundColor = [UIColor clearColor];
+    self.barScrollView.showsHorizontalScrollIndicator = NO;
+    self.barScrollView.showsVerticalScrollIndicator = NO;
+    self.barScrollView.alwaysBounceHorizontal = NO;
+    self.barScrollView.alwaysBounceVertical = NO;
+    [self.barEffect.contentView addSubview:self.barScrollView];
+
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:self selector:@selector(barNeedsRefresh) name:MDStoreDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(barNeedsRefresh) name:MDUsageDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(barNeedsRefresh) name:MDProxySettingsDidChangeNotification object:nil];
+
+    [self refreshBar];
+}
+
+- (void)barNeedsRefresh {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.isViewLoaded) {
+            [self refreshBar];
+        }
+    });
+}
+
+- (void)refreshBar {
+    if (!self.barScrollView) {
+        return;
+    }
+    for (UIView *subview in [self.barScrollView.subviews copy]) {
+        [subview removeFromSuperview];
+    }
     MDStore *store = [MDStore shared];
-    NSInteger slot = store.activeSlot;
+    NSMutableArray<UIView *> *items = [NSMutableArray array];
+    for (NSNumber *number in [store slotIDs]) {
+        UIView *item = [self barItemForSlot:number.integerValue];
+        [self.barScrollView addSubview:item];
+        [items addObject:item];
+    }
+    if (store.canAddSlot) {
+        UIView *plus = [self plusItem];
+        [self.barScrollView addSubview:plus];
+        [items addObject:plus];
+    }
+    UIView *settings = [self settingsItem];
+    [self.barScrollView addSubview:settings];
+    [items addObject:settings];
+    self.barItems = items;
+    [self.view setNeedsLayout];
+}
+
+- (UIView *)barItemForSlot:(NSInteger)slot {
+    MDStore *store = [MDStore shared];
+    BOOL active = ([store activeSlot] == slot);
     NSString *name = [store nameForSlot:slot];
+    UIColor *accent = MDColorFromHexString([store accentHexForSlot:slot], 1.0);
 
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
-    button.frame = CGRectMake(0, 0, 112, 42);
-    button.backgroundColor = MDColorHex(MD_FAB_BG, 0.94);
-    button.layer.cornerRadius = 14.0;
-    button.layer.borderWidth = 0.8;
-    button.layer.borderColor = MDColorHex(MD_BLUE, 0.45).CGColor;
-    button.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    [button setTitleColor:MDColorHex(MD_TEXT_PRIMARY, 1.0) forState:UIControlStateNormal];
-    [button setTitle:[NSString stringWithFormat:@"账号 %ld", (long)slot] forState:UIControlStateNormal];
-    button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-    button.contentEdgeInsets = UIEdgeInsetsMake(0, 46.0, 0, 8.0);
-    button.accessibilityLabel = @"切换 Muse 账号";
-    [button addTarget:self action:@selector(openAccounts) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *item = [UIButton buttonWithType:UIButtonTypeCustom];
+    item.frame = CGRectMake(0, 0, 56.0, 66.0);
+    item.tag = slot;
+    item.backgroundColor = [UIColor clearColor];
+    item.accessibilityLabel = [NSString stringWithFormat:@"账号 %@", name];
+    [item addTarget:self action:@selector(accountItemTapped:) forControlEvents:UIControlEventTouchUpInside];
+    UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(accountItemLongPressed:)];
+    longPress.minimumPressDuration = 0.45;
+    [item addGestureRecognizer:longPress];
 
-    UILabel *avatar = [[UILabel alloc] initWithFrame:CGRectMake(7.0, 7.0, 28.0, 28.0)];
-    avatar.backgroundColor = MDColorHex(MD_TILE_BG, 1.0);
-    avatar.layer.cornerRadius = 8.0;
-    avatar.layer.masksToBounds = YES;
-    avatar.textAlignment = NSTextAlignmentCenter;
-    avatar.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
-    avatar.textColor = MDColorHex(MD_BLUE, 1.0);
-    avatar.text = [store glyphForSlot:slot name:name];
-    avatar.userInteractionEnabled = NO;
-    [button addSubview:avatar];
-    self.pillAvatarLabel = avatar;
+    BOOL hasUsage = NO;
+    double percent = MDUsagePercentForSlot(slot, &hasUsage);
+    BOOL hasOnline = NO;
+    BOOL online = MDUsageOnlineForSlot(slot, &hasOnline);
 
-    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
-    [button addGestureRecognizer:pan];
-    self.pillButton = button;
-    [self.view addSubview:button];
+    CAShapeLayer *track = [CAShapeLayer layer];
+    track.frame = item.bounds;
+    UIBezierPath *ringPath = [UIBezierPath bezierPathWithArcCenter:CGPointMake(28.0, 25.0)
+                                                            radius:21.0
+                                                        startAngle:-M_PI_2
+                                                          endAngle:3.0 * M_PI_2
+                                                         clockwise:YES];
+    track.path = ringPath.CGPath;
+    track.fillColor = [UIColor clearColor].CGColor;
+    track.strokeColor = [UIColor colorWithWhite:1 alpha:0.16].CGColor;
+    track.lineWidth = 2.5;
+    track.lineCap = kCALineCapRound;
+    [item.layer addSublayer:track];
+
+    CAShapeLayer *progress = [CAShapeLayer layer];
+    progress.frame = item.bounds;
+    progress.path = ringPath.CGPath;
+    progress.fillColor = [UIColor clearColor].CGColor;
+    progress.lineWidth = 3.0;
+    progress.lineCap = kCALineCapRound;
+    UIColor *progressColor = (hasUsage && percent >= 90.0) ? MDColorHex(0xFF453A, 1.0) : accent;
+    progress.strokeColor = progressColor.CGColor;
+    if (hasUsage) {
+        progress.strokeEnd = MIN(1.0, MAX(0.0, percent / 100.0));
+    } else {
+        progress.strokeEnd = active ? 1.0 : 0.0;
+    }
+    [item.layer addSublayer:progress];
+
+    UIView *circle = [[UIView alloc] initWithFrame:CGRectMake(11.0, 8.0, 34.0, 34.0)];
+    circle.userInteractionEnabled = NO;
+    circle.layer.cornerRadius = 17.0;
+    circle.layer.masksToBounds = YES;
+    circle.backgroundColor = [accent colorWithAlphaComponent:active ? 0.92 : 0.38];
+    [item addSubview:circle];
+
+    UIImageView *imageView = [[UIImageView alloc] initWithFrame:circle.bounds];
+    imageView.contentMode = UIViewContentModeScaleAspectFill;
+    imageView.layer.cornerRadius = 17.0;
+    imageView.layer.masksToBounds = YES;
+    [circle addSubview:imageView];
+
+    UILabel *initial = [[UILabel alloc] initWithFrame:circle.bounds];
+    initial.textAlignment = NSTextAlignmentCenter;
+    initial.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
+    initial.textColor = [UIColor whiteColor];
+    [circle addSubview:initial];
+    MDApplyAvatarToViews(circle, imageView, initial, slot);
+    circle.backgroundColor = [accent colorWithAlphaComponent:active ? 0.92 : 0.38];
+
+    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(36.0, 32.0, 9.0, 9.0)];
+    dot.userInteractionEnabled = NO;
+    dot.layer.cornerRadius = 4.5;
+    dot.layer.borderWidth = 1.5;
+    dot.layer.borderColor = MDColorHex(0x0B0D12, 1.0).CGColor;
+    dot.backgroundColor = online ? MDColorHex(MD_GREEN, 1.0) : MDColorHex(0x4A4F57, 1.0);
+    dot.hidden = !hasOnline;
+    [item addSubview:dot];
+
+    UILabel *nameLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 51.0, 56.0, 13.0)];
+    nameLabel.textAlignment = NSTextAlignmentCenter;
+    nameLabel.font = [UIFont systemFontOfSize:10 weight:active ? UIFontWeightSemibold : UIFontWeightMedium];
+    nameLabel.textColor = active ? MDColorHex(MD_TEXT_PRIMARY, 1.0) : MDColorHex(MD_TEXT_MUTED, 1.0);
+    nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    nameLabel.text = name;
+    nameLabel.userInteractionEnabled = NO;
+    [item addSubview:nameLabel];
+
+    return item;
+}
+
+- (UIButton *)circleActionItemWithTitle:(NSString *)title icon:(NSString *)iconName {
+    UIButton *item = [UIButton buttonWithType:UIButtonTypeCustom];
+    item.frame = CGRectMake(0, 0, 56.0, 66.0);
+    item.backgroundColor = [UIColor clearColor];
+    item.accessibilityLabel = title;
+
+    UIView *circle = [[UIView alloc] initWithFrame:CGRectMake(11.0, 8.0, 34.0, 34.0)];
+    circle.userInteractionEnabled = NO;
+    circle.layer.cornerRadius = 17.0;
+    circle.backgroundColor = MDColorHex(MD_TILE_BG, 1.0);
+    circle.layer.borderWidth = 0.8;
+    circle.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.22].CGColor;
+    [item addSubview:circle];
+
+    if (iconName.length > 0) {
+        UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(8.0, 8.0, 18.0, 18.0)];
+        icon.image = [UIImage systemImageNamed:iconName] ?: [UIImage systemImageNamed:@"gear"];
+        icon.contentMode = UIViewContentModeScaleAspectFit;
+        icon.tintColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+        [circle addSubview:icon];
+    } else {
+        UILabel *plus = [[UILabel alloc] initWithFrame:circle.bounds];
+        plus.text = @"+";
+        plus.textAlignment = NSTextAlignmentCenter;
+        plus.font = [UIFont systemFontOfSize:23 weight:UIFontWeightMedium];
+        plus.textColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+        [circle addSubview:plus];
+    }
+
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0, 51.0, 56.0, 13.0)];
+    label.textAlignment = NSTextAlignmentCenter;
+    label.font = [UIFont systemFontOfSize:10 weight:UIFontWeightMedium];
+    label.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+    label.text = title;
+    label.userInteractionEnabled = NO;
+    [item addSubview:label];
+    return item;
+}
+
+- (UIView *)plusItem {
+    UIButton *item = [self circleActionItemWithTitle:@"新增" icon:nil];
+    [item addTarget:self action:@selector(addAccountTapped) forControlEvents:UIControlEventTouchUpInside];
+    return item;
+}
+
+- (UIView *)settingsItem {
+    UIButton *item = [self circleActionItemWithTitle:@"设置" icon:@"gearshape.fill"];
+    [item addTarget:self action:@selector(openSettingsTapped) forControlEvents:UIControlEventTouchUpInside];
+    return item;
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    [self restorePillPosition];
+    [self layoutBar];
 }
 
-- (void)restorePillPosition {
-    UIButton *button = self.pillButton;
-    if (!button) {
+- (void)layoutBar {
+    if (!self.barEffect || self.barItems.count == 0) {
         return;
     }
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    CGFloat x = [defaults floatForKey:@"musedock.fabX"];
-    CGFloat y = [defaults floatForKey:@"musedock.fabY"];
-    CGPoint center;
-    if (x > 0 && y > 0) {
-        center = CGPointMake(x, y);
-    } else {
-        UIEdgeInsets inset = UIEdgeInsetsZero;
-        if (@available(iOS 11.0, *)) {
-            inset = self.view.safeAreaInsets;
-        }
-        center = CGPointMake(self.view.bounds.size.width - inset.right - 12.0 - button.bounds.size.width / 2.0,
-                             inset.top + 56.0 + button.bounds.size.height / 2.0);
-    }
-    button.center = [self clampedPillCenter:center];
-}
-
-- (CGPoint)clampedPillCenter:(CGPoint)center {
-    UIButton *button = self.pillButton;
-    CGSize size = button.bounds.size;
-    CGFloat halfW = size.width / 2.0;
-    CGFloat halfH = size.height / 2.0;
-    UIEdgeInsets inset = UIEdgeInsetsZero;
+    CGRect bounds = self.view.bounds;
+    UIEdgeInsets safe = UIEdgeInsetsZero;
     if (@available(iOS 11.0, *)) {
-        inset = self.view.safeAreaInsets;
+        safe = self.view.safeAreaInsets;
     }
-    CGFloat minX = inset.left + halfW + 4.0;
-    CGFloat maxX = self.view.bounds.size.width - inset.right - halfW - 4.0;
-    CGFloat minY = inset.top + halfH + 4.0;
-    CGFloat maxY = self.view.bounds.size.height - inset.bottom - halfH - 4.0;
-    if (maxX < minX) maxX = minX;
-    if (maxY < minY) maxY = minY;
-    center.x = MIN(MAX(center.x, minX), maxX);
-    center.y = MIN(MAX(center.y, minY), maxY);
-    return center;
-}
-
-- (void)handlePan:(UIPanGestureRecognizer *)pan {
-    UIButton *button = self.pillButton;
-    if (pan.state == UIGestureRecognizerStateBegan) {
-        self.panStartCenter = button.center;
-    } else if (pan.state == UIGestureRecognizerStateChanged) {
-        CGPoint translation = [pan translationInView:self.view];
-        CGPoint center = CGPointMake(self.panStartCenter.x + translation.x, self.panStartCenter.y + translation.y);
-        button.center = [self clampedPillCenter:center];
-    } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
-        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-        [defaults setFloat:button.center.x forKey:@"musedock.fabX"];
-        [defaults setFloat:button.center.y forKey:@"musedock.fabY"];
-        [defaults synchronize];
+    CGFloat spacing = 6.0;
+    CGFloat totalWidth = 0.0;
+    for (UIView *item in self.barItems) {
+        totalWidth += 56.0;
+    }
+    totalWidth += spacing * (CGFloat)(self.barItems.count - 1);
+    CGFloat barWidth = MIN(totalWidth + 20.0, bounds.size.width - 16.0);
+    CGFloat barHeight = 70.0;
+    self.barEffect.frame = CGRectMake((bounds.size.width - barWidth) / 2.0, safe.top + 6.0, barWidth, barHeight);
+    self.barScrollView.frame = self.barEffect.bounds;
+    self.barScrollView.contentSize = CGSizeMake(totalWidth, barHeight);
+    CGFloat insetX = MAX(0.0, (barWidth - totalWidth) / 2.0);
+    self.barScrollView.contentInset = UIEdgeInsetsMake(0, insetX, 0, insetX);
+    self.barScrollView.scrollEnabled = (totalWidth > barWidth - 20.0);
+    CGFloat cursor = 0.0;
+    for (UIView *item in self.barItems) {
+        item.frame = CGRectMake(cursor, 2.0, 56.0, 66.0);
+        cursor += 56.0 + spacing;
     }
 }
 
-- (void)openAccounts {
-    UIViewController *presenter = MDTopPresenter();
-    if (!presenter || presenter.presentedViewController) {
+- (void)accountItemTapped:(UIButton *)sender {
+    NSInteger slot = sender.tag;
+    MDStore *store = [MDStore shared];
+    if (slot == store.activeSlot) {
+        [self openEditForSlot:slot];
+    } else {
+        [self confirmSwitchToSlot:slot];
+    }
+}
+
+- (void)accountItemLongPressed:(UILongPressGestureRecognizer *)recognizer {
+    if (recognizer.state != UIGestureRecognizerStateBegan) {
         return;
     }
-    MDAccountDrawerController *drawer = [[MDAccountDrawerController alloc] init];
-    drawer.modalPresentationStyle = UIModalPresentationOverFullScreen;
-    drawer.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
-    [presenter presentViewController:drawer animated:NO completion:nil];
+    UIView *item = recognizer.view;
+    NSInteger slot = item.tag;
+    MDStore *store = [MDStore shared];
+    NSString *name = [store nameForSlot:slot];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:name
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    [sheet addAction:[UIAlertAction actionWithTitle:@"编辑账号（头像 / 名字）"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        [weakSelf openEditForSlot:slot];
+    }]];
+    if (slot != store.activeSlot) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"切换到该账号"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+            [weakSelf confirmSwitchToSlot:slot];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = item;
+    sheet.popoverPresentationController.sourceRect = item.bounds;
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)openEditForSlot:(NSInteger)slot {
+    if (self.presentedViewController) {
+        return;
+    }
+    MDEditAccountViewController *edit = [[MDEditAccountViewController alloc] initWithSlot:slot];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:edit];
+    MDConfigureDarkNavigation(nav);
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)openSettingsTapped {
+    if (self.presentedViewController) {
+        return;
+    }
+    MDSettingsViewController *settings = [[MDSettingsViewController alloc] init];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settings];
+    MDConfigureDarkNavigation(nav);
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)confirmSwitchToSlot:(NSInteger)slot {
+    MDStore *store = [MDStore shared];
+    NSString *name = [store nameForSlot:slot];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"切换到「%@」？", name]
+                                                                   message:@"切换后应用会退出，重新点桌面图标打开即进入该账号。各账号的登录状态与数据互相独立。"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"退出并切换" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [store setActiveSlot:slot];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            exit(0);
+        });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)addAccountTapped {
+    MDStore *store = [MDStore shared];
+    if (!store.canAddSlot) {
+        return;
+    }
+    NSArray<NSNumber *> *slots = [store slotIDs];
+    NSInteger nextSlot = 0;
+    for (NSInteger candidate = 1; candidate <= kMDSlotCount; candidate++) {
+        if (![slots containsObject:@(candidate)]) {
+            nextSlot = candidate;
+            break;
+        }
+    }
+    if (nextSlot <= 0) {
+        return;
+    }
+    NSString *name = [NSString stringWithFormat:@"Muse 账号 %ld", (long)nextSlot];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"新增账号"
+                                                                   message:[NSString stringWithFormat:@"将创建「%@」的独立 Gecko 环境并切换到该账号。应用会退出，重新点桌面图标打开即进入新账号。", name]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"新增并切换" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSInteger added = [store addSlot];
+        if (added <= 0) {
+            return;
+        }
+        [store setActiveSlot:added];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            exit(0);
+        });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 @end
