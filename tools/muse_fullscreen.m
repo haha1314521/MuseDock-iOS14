@@ -138,13 +138,13 @@ static void MDEnforceFullscreen(void) {
     BOOL changed = NO;
     if (!gMDFullTopConstraint || !gMDFullTopConstraint.active) {
         gMDFullTopConstraint = [contentView.topAnchor constraintEqualToAnchor:rootView.safeAreaLayoutGuide.topAnchor];
-        gMDFullTopConstraint.priority = UILayoutPriority(999);
+        gMDFullTopConstraint.priority = 999.0f;
         gMDFullTopConstraint.active = YES;
         changed = YES;
     }
     if (!gMDFullBottomConstraint || !gMDFullBottomConstraint.active) {
         gMDFullBottomConstraint = [contentView.bottomAnchor constraintEqualToAnchor:rootView.bottomAnchor];
-        gMDFullBottomConstraint.priority = UILayoutPriority(999);
+        gMDFullBottomConstraint.priority = 999.0f;
         gMDFullBottomConstraint.active = YES;
         changed = YES;
     }
