@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <sys/stat.h>
 #import <unistd.h>
+#import "muse_proxy.h"
 
 // Single-app Muse multi-account support for Reynard (Gecko) on iOS 14+.
 //
@@ -193,6 +194,8 @@ static void MDPrepareSlot(NSInteger slot) {
 
     setenv("MOZ_APP_DATA", dataDir.fileSystemRepresentation, 1);
     setenv("MOZ_LOCAL_APP_DATA", localDir.fileSystemRepresentation, 1);
+
+    MDProxyPrepareForSlot(slotRoot);
 }
 
 #pragma mark - Overlay window
@@ -332,12 +335,18 @@ static void MDPrepareSlot(NSInteger slot) {
 
 #pragma mark - Account drawer
 
+@interface MDProxySettingsViewController : UIViewController
+@end
+
+static void MDConfigureDarkNavigation(UINavigationController *nav);
+
 @interface MDAccountDrawerController : UIViewController <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UIControl *backdrop;
 @property (nonatomic, strong) UIView *panelView;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UILabel *subtitleLabel;
 @property (nonatomic, strong) UIButton *closeButton;
+@property (nonatomic, strong) UIButton *proxyButton;
 @property (nonatomic, strong) UILabel *sectionLabel;
 @property (nonatomic, strong) UITableView *tableView;
 @property (nonatomic, strong) UILabel *footnoteLabel;
@@ -382,6 +391,17 @@ static void MDPrepareSlot(NSInteger slot) {
     [self.closeButton addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
     [self.panelView addSubview:self.closeButton];
 
+    self.proxyButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    [self.proxyButton setImage:[UIImage systemImageNamed:@"globe"] forState:UIControlStateNormal];
+    self.proxyButton.accessibilityLabel = @"代理设置";
+    [self.proxyButton addTarget:self action:@selector(openProxySettings) forControlEvents:UIControlEventTouchUpInside];
+    [self.panelView addSubview:self.proxyButton];
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(refreshProxyIndicators)
+                                                 name:MDProxySettingsDidChangeNotification
+                                               object:nil];
+
     self.sectionLabel = [[UILabel alloc] init];
     self.sectionLabel.text = @"账号列表";
     self.sectionLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
@@ -419,9 +439,10 @@ static void MDPrepareSlot(NSInteger slot) {
     if (@available(iOS 11.0, *)) {
         safe = self.view.safeAreaInsets;
     }
-    self.titleLabel.frame = CGRectMake(20.0, safe.top + 18.0, width - 72.0, 32.0);
+    self.titleLabel.frame = CGRectMake(20.0, safe.top + 18.0, width - 112.0, 32.0);
     self.subtitleLabel.frame = CGRectMake(20.0, safe.top + 52.0, width - 52.0, 18.0);
     self.closeButton.frame = CGRectMake(width - 48.0, safe.top + 14.0, 36.0, 36.0);
+    self.proxyButton.frame = CGRectMake(width - 88.0, safe.top + 14.0, 36.0, 36.0);
     self.sectionLabel.frame = CGRectMake(20.0, safe.top + 88.0, width - 40.0, 18.0);
 
     CGFloat footnoteHeight = 34.0;
@@ -429,6 +450,28 @@ static void MDPrepareSlot(NSInteger slot) {
     self.footnoteLabel.frame = CGRectMake(16.0, footnoteY, width - 32.0, footnoteHeight);
     CGFloat tableY = safe.top + 112.0;
     self.tableView.frame = CGRectMake(0, tableY, width, MAX(0.0, footnoteY - 8.0 - tableY));
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self refreshProxyIndicators];
+}
+
+- (void)refreshProxyIndicators {
+    MDProxySettings *proxy = [MDProxySettings load];
+    self.proxyButton.tintColor = proxy.enabled ? MDColorHex(MD_BLUE, 1.0) : MDColorHex(MD_TEXT_MUTED, 1.0);
+    self.subtitleLabel.text = proxy.enabled ? @"10 个独立 Gecko 环境 · 代理已开启" : @"10 个独立 Gecko 环境 · 账号互不串号";
+}
+
+- (void)openProxySettings {
+    if (self.presentedViewController) {
+        return;
+    }
+    MDProxySettingsViewController *settings = [[MDProxySettingsViewController alloc] init];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settings];
+    MDConfigureDarkNavigation(nav);
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    [self presentViewController:nav animated:YES completion:nil];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -527,6 +570,382 @@ static void MDPrepareSlot(NSInteger slot) {
         [weakSelf.tableView reloadData];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+@end
+
+static void MDConfigureDarkNavigation(UINavigationController *nav) {
+    if (@available(iOS 13.0, *)) {
+        UINavigationBarAppearance *appearance = [[UINavigationBarAppearance alloc] init];
+        [appearance configureWithOpaqueBackground];
+        appearance.backgroundColor = MDColorHex(MD_DRAWER_BG, 1.0);
+        appearance.titleTextAttributes = @{NSForegroundColorAttributeName: MDColorHex(MD_TEXT_PRIMARY, 1.0)};
+        appearance.shadowColor = MDColorHex(MD_LINE, 1.0);
+        nav.navigationBar.standardAppearance = appearance;
+        nav.navigationBar.scrollEdgeAppearance = appearance;
+    }
+    nav.navigationBar.tintColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+    nav.navigationBar.barStyle = UIBarStyleBlack;
+}
+
+static NSString *MDTrimText(NSString *value) {
+    if (!value) {
+        return @"";
+    }
+    return [value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+@interface MDProxySettingsViewController () <UITextFieldDelegate>
+@property (nonatomic, strong) UIScrollView *scrollView;
+@property (nonatomic, strong) UIStackView *stackView;
+@property (nonatomic, strong) UISwitch *enableSwitch;
+@property (nonatomic, strong) UISegmentedControl *typeControl;
+@property (nonatomic, strong) UITextField *hostField;
+@property (nonatomic, strong) UITextField *portField;
+@property (nonatomic, strong) UITextField *userField;
+@property (nonatomic, strong) UITextField *passField;
+@property (nonatomic, strong) UISwitch *tlsSwitch;
+@property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UIButton *testButton;
+@property (nonatomic, strong) UIButton *saveButton;
+@property (nonatomic, assign) BOOL testedOK;
+@property (nonatomic, copy) NSString *testedSignature;
+@end
+
+@implementation MDProxySettingsViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"代理设置";
+    self.view.backgroundColor = MDColorHex(MD_BG, 1.0);
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"关闭"
+                                                                              style:UIBarButtonItemStylePlain
+                                                                             target:self
+                                                                             action:@selector(close)];
+    self.testedSignature = @"";
+
+    MDProxySettings *settings = [MDProxySettings load];
+
+    self.enableSwitch = [[UISwitch alloc] init];
+    self.enableSwitch.onTintColor = MDColorHex(MD_BLUE, 1.0);
+    self.enableSwitch.on = settings.enabled;
+    [self.enableSwitch addTarget:self action:@selector(formChanged) forControlEvents:UIControlEventValueChanged];
+
+    self.typeControl = [[UISegmentedControl alloc] initWithItems:@[@"HTTP", @"SOCKS5"]];
+    self.typeControl.selectedSegmentIndex = (settings.type == MDProxyTypeSOCKS5) ? 1 : 0;
+    self.typeControl.backgroundColor = MDColorHex(0x0F1114, 1.0);
+    self.typeControl.selectedSegmentTintColor = MDColorHex(MD_BLUE, 1.0);
+    [self.typeControl setTitleTextAttributes:@{NSForegroundColorAttributeName: MDColorHex(MD_TEXT_MUTED, 1.0)} forState:UIControlStateNormal];
+    [self.typeControl setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor]} forState:UIControlStateSelected];
+    [self.typeControl addTarget:self action:@selector(formChanged) forControlEvents:UIControlEventValueChanged];
+    [self.typeControl.heightAnchor constraintEqualToConstant:36.0].active = YES;
+
+    self.hostField = [self fieldWithPlaceholder:@"proxy.example.com 或 127.0.0.1" keyboard:UIKeyboardTypeURL secure:NO];
+    self.hostField.text = settings.host;
+    self.portField = [self fieldWithPlaceholder:@"7890" keyboard:UIKeyboardTypeNumberPad secure:NO];
+    self.portField.text = settings.port > 0 ? [NSString stringWithFormat:@"%ld", (long)settings.port] : @"";
+    self.userField = [self fieldWithPlaceholder:@"用户名（可选）" keyboard:UIKeyboardTypeDefault secure:NO];
+    self.userField.text = settings.username;
+    self.passField = [self fieldWithPlaceholder:@"密码（可选）" keyboard:UIKeyboardTypeDefault secure:YES];
+    self.passField.text = settings.password;
+    self.passField.textContentType = UITextContentTypePassword;
+
+    UIToolbar *numberToolbar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
+    numberToolbar.barStyle = UIBarStyleBlack;
+    numberToolbar.items = @[
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil],
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonItemStyleDone target:self action:@selector(finishEditing)],
+    ];
+    [numberToolbar sizeToFit];
+    self.portField.inputAccessoryView = numberToolbar;
+
+    self.tlsSwitch = [[UISwitch alloc] init];
+    self.tlsSwitch.onTintColor = MDColorHex(MD_BLUE, 1.0);
+    self.tlsSwitch.on = settings.useTLS;
+    [self.tlsSwitch addTarget:self action:@selector(formChanged) forControlEvents:UIControlEventValueChanged];
+
+    self.statusLabel = [[UILabel alloc] init];
+    self.statusLabel.text = @"填好后点「测试代理」，通过后再保存启用。";
+    self.statusLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    self.statusLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+    self.statusLabel.numberOfLines = 0;
+
+    self.testButton = [self actionButtonWithTitle:@"测试代理"
+                                      background:MDColorHex(MD_ROW_ACTIVE, 1.0)
+                                      titleColor:MDColorHex(MD_BLUE, 1.0)];
+    [self.testButton addTarget:self action:@selector(testTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    self.saveButton = [self actionButtonWithTitle:@"保存并退出应用"
+                                      background:MDColorHex(MD_BLUE, 1.0)
+                                      titleColor:[UIColor whiteColor]];
+    [self.saveButton addTarget:self action:@selector(saveTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    UILabel *footnote = [[UILabel alloc] init];
+    footnote.text = @"只对 App 内网页生效，设置页本身不走代理。密码只存本机钥匙串（不可用时回退本机存储）。HTTP 代理可选 TLS 加密连接（需代理支持，且证书受系统信任）；SOCKS5 使用远端 DNS。保存后需退出并重新打开应用生效。";
+    footnote.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+    footnote.textColor = MDColorHex(MD_TEXT_DIM, 1.0);
+    footnote.numberOfLines = 0;
+
+    self.scrollView = [[UIScrollView alloc] init];
+    self.scrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.scrollView.alwaysBounceVertical = YES;
+    self.scrollView.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+    [self.view addSubview:self.scrollView];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.scrollView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [self.scrollView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [self.scrollView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.scrollView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+    ]];
+
+    self.stackView = [[UIStackView alloc] init];
+    self.stackView.axis = UILayoutConstraintAxisVertical;
+    self.stackView.spacing = 12.0;
+    self.stackView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.scrollView addSubview:self.stackView];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.stackView.topAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.topAnchor constant:16.0],
+        [self.stackView.bottomAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.bottomAnchor constant:-24.0],
+        [self.stackView.leadingAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.leadingAnchor constant:16.0],
+        [self.stackView.trailingAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.trailingAnchor constant:-16.0],
+    ]];
+
+    UILabel *titleLabel = [[UILabel alloc] init];
+    titleLabel.text = @"全局代理";
+    titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightHeavy];
+    titleLabel.textColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+    [self.stackView addArrangedSubview:titleLabel];
+
+    UILabel *introLabel = [[UILabel alloc] init];
+    introLabel.text = @"所有账号共用这一份代理设置；每个账号的 Gecko 数据仍然互相隔离。";
+    introLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
+    introLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+    introLabel.numberOfLines = 0;
+    [self.stackView addArrangedSubview:introLabel];
+
+    [self.stackView addArrangedSubview:[self cardWithViews:@[
+        [self rowWithTitle:@"启用代理" toggle:self.enableSwitch],
+    ]]];
+
+    UILabel *serverLabel = [[UILabel alloc] init];
+    serverLabel.text = @"代理服务器";
+    serverLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    serverLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+    [self.stackView addArrangedSubview:serverLabel];
+
+    [self.stackView addArrangedSubview:[self cardWithViews:@[
+        [self rowWithTitle:@"类型" control:self.typeControl],
+        [self rowWithTitle:@"主机" control:self.hostField],
+        [self rowWithTitle:@"端口" control:self.portField],
+        [self rowWithTitle:@"用户名" control:self.userField],
+        [self rowWithTitle:@"密码" control:self.passField],
+        [self rowWithTitle:@"TLS 加密" toggle:self.tlsSwitch],
+    ]]];
+
+    [self.stackView addArrangedSubview:self.statusLabel];
+    [self.stackView addArrangedSubview:self.testButton];
+    [self.stackView addArrangedSubview:self.saveButton];
+    [self.stackView addArrangedSubview:footnote];
+}
+
+- (UITextField *)fieldWithPlaceholder:(NSString *)placeholder keyboard:(UIKeyboardType)keyboard secure:(BOOL)secure {
+    UITextField *field = [[UITextField alloc] init];
+    field.translatesAutoresizingMaskIntoConstraints = NO;
+    field.backgroundColor = MDColorHex(0x0F1114, 1.0);
+    field.textColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+    field.tintColor = MDColorHex(MD_BLUE, 1.0);
+    field.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
+    field.attributedPlaceholder = [[NSAttributedString alloc] initWithString:placeholder
+                                                                 attributes:@{NSForegroundColorAttributeName: MDColorHex(MD_TEXT_DIM, 1.0)}];
+    field.layer.cornerRadius = 10.0;
+    field.layer.borderWidth = 0.8;
+    field.layer.borderColor = MDColorHex(MD_LINE, 1.0).CGColor;
+    field.keyboardType = keyboard;
+    field.secureTextEntry = secure;
+    field.autocorrectionType = UITextAutocorrectionTypeNo;
+    field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    field.returnKeyType = UIReturnKeyDone;
+    field.delegate = self;
+    UIView *padding = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10.0, 40.0)];
+    field.leftView = padding;
+    field.leftViewMode = UITextFieldViewModeAlways;
+    [field.heightAnchor constraintEqualToConstant:40.0].active = YES;
+    [field addTarget:self action:@selector(formChanged) forControlEvents:UIControlEventEditingChanged];
+    return field;
+}
+
+- (UIView *)cardWithViews:(NSArray<UIView *> *)views {
+    UIView *card = [[UIView alloc] init];
+    card.backgroundColor = MDColorHex(MD_CARD_BG, 1.0);
+    card.layer.cornerRadius = 14.0;
+    UIStackView *inner = [[UIStackView alloc] initWithArrangedSubviews:views];
+    inner.axis = UILayoutConstraintAxisVertical;
+    inner.spacing = 10.0;
+    inner.layoutMarginsRelativeArrangement = YES;
+    inner.layoutMargins = UIEdgeInsetsMake(12.0, 14.0, 12.0, 14.0);
+    inner.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:inner];
+    [NSLayoutConstraint activateConstraints:@[
+        [inner.topAnchor constraintEqualToAnchor:card.topAnchor],
+        [inner.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
+        [inner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+        [inner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
+    ]];
+    return card;
+}
+
+- (UILabel *)rowTitleLabel:(NSString *)title {
+    UILabel *label = [[UILabel alloc] init];
+    label.text = title;
+    label.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    label.textColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+    [label setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [label setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    return label;
+}
+
+- (UIView *)rowWithTitle:(NSString *)title control:(UIView *)control {
+    UILabel *label = [self rowTitleLabel:title];
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    [label.widthAnchor constraintEqualToConstant:82.0].active = YES;
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[label, control]];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 10.0;
+    return row;
+}
+
+- (UIView *)rowWithTitle:(NSString *)title toggle:(UISwitch *)toggle {
+    UILabel *label = [self rowTitleLabel:title];
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[label, toggle]];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.distribution = UIStackViewDistributionEqualSpacing;
+    return row;
+}
+
+- (UIButton *)actionButtonWithTitle:(NSString *)title background:(UIColor *)background titleColor:(UIColor *)titleColor {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [button setTitle:title forState:UIControlStateNormal];
+    [button setTitleColor:titleColor forState:UIControlStateNormal];
+    [button setTitleColor:[titleColor colorWithAlphaComponent:0.4] forState:UIControlStateDisabled];
+    button.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    button.backgroundColor = background;
+    button.layer.cornerRadius = 12.0;
+    [button.heightAnchor constraintEqualToConstant:46.0].active = YES;
+    return button;
+}
+
+- (MDProxySettings *)currentSettings {
+    MDProxySettings *settings = [MDProxySettings load];
+    settings.enabled = self.enableSwitch.isOn;
+    settings.type = (self.typeControl.selectedSegmentIndex == 1) ? MDProxyTypeSOCKS5 : MDProxyTypeHTTP;
+    settings.host = MDTrimText(self.hostField.text);
+    settings.port = [self.portField.text integerValue];
+    settings.username = MDTrimText(self.userField.text);
+    settings.password = self.passField.text ?: @"";
+    settings.useTLS = self.tlsSwitch.isOn;
+    return settings;
+}
+
+- (NSString *)signatureForSettings:(MDProxySettings *)settings {
+    return [NSString stringWithFormat:@"%ld|%@|%ld|%@|%@|%d",
+            (long)settings.type,
+            settings.host ?: @"",
+            (long)settings.port,
+            settings.username ?: @"",
+            settings.password ?: @"",
+            settings.useTLS ? 1 : 0];
+}
+
+- (BOOL)validateSettings:(MDProxySettings *)settings {
+    if (settings.host.length == 0 || settings.port < 1 || settings.port > 65535) {
+        self.statusLabel.text = @"主机或端口没填对，代理未启用。";
+        self.statusLabel.textColor = MDColorHex(0xFF6B6B, 1.0);
+        return NO;
+    }
+    return YES;
+}
+
+- (void)formChanged {
+    self.testedOK = NO;
+    self.testedSignature = @"";
+    self.statusLabel.text = @"设置已修改，请重新「测试代理」。";
+    self.statusLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+}
+
+- (void)finishEditing {
+    [self.view endEditing:YES];
+}
+
+- (void)close {
+    [self.view endEditing:YES];
+    UIViewController *target = self.navigationController ?: self;
+    [target dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)testTapped {
+    [self.view endEditing:YES];
+    MDProxySettings *settings = [self currentSettings];
+    if (![self validateSettings:settings]) {
+        return;
+    }
+    self.testedOK = NO;
+    self.testedSignature = @"";
+    self.statusLabel.text = @"正在测试代理…";
+    self.statusLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+    self.testButton.enabled = NO;
+    self.saveButton.enabled = NO;
+    NSString *signature = [self signatureForSettings:settings];
+    __weak typeof(self) weakSelf = self;
+    MDProxyTest(settings, ^(BOOL ok, NSString *message, double latencyMs) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) {
+            return;
+        }
+        strongSelf.testButton.enabled = YES;
+        strongSelf.saveButton.enabled = YES;
+        strongSelf.testedOK = ok;
+        strongSelf.testedSignature = ok ? signature : @"";
+        strongSelf.statusLabel.text = ok ? [NSString stringWithFormat:@"✅ %@", message]
+                                         : [NSString stringWithFormat:@"❌ %@", message];
+        strongSelf.statusLabel.textColor = ok ? MDColorHex(MD_GREEN, 1.0) : MDColorHex(0xFF6B6B, 1.0);
+    });
+}
+
+- (void)saveTapped {
+    [self.view endEditing:YES];
+    MDProxySettings *settings = [self currentSettings];
+    if (settings.enabled) {
+        if (![self validateSettings:settings]) {
+            return;
+        }
+        if (!self.testedOK || ![[self signatureForSettings:settings] isEqualToString:self.testedSignature]) {
+            self.statusLabel.text = @"请先点「测试代理」，通过后再保存启用。";
+            self.statusLabel.textColor = MDColorHex(0xFF6B6B, 1.0);
+            return;
+        }
+    }
+    [settings save];
+    NSString *message = settings.enabled
+        ? @"退出应用后重新打开，代理才会生效。"
+        : @"退出应用后重新打开，代理才会关闭。";
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"代理设置已保存"
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"稍后" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"退出应用" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            exit(0);
+        });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    return YES;
 }
 
 @end

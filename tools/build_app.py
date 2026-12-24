@@ -39,8 +39,8 @@ def patch_main_plist(raw, bundle_id, display):
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
     data["CFBundleName"] = "Muse"
-    data["CFBundleShortVersionString"] = "2.0.1"
-    data["CFBundleVersion"] = "3"
+    data["CFBundleShortVersionString"] = "2.1.0"
+    data["CFBundleVersion"] = "4"
     url_types = data.get("CFBundleURLTypes") or []
     for item in url_types:
         if isinstance(item, dict):
@@ -59,8 +59,8 @@ def patch_extension_plist(raw, bundle_id, display):
     data = plistlib.loads(raw)
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
-    data["CFBundleShortVersionString"] = "2.0.1"
-    data["CFBundleVersion"] = "3"
+    data["CFBundleShortVersionString"] = "2.1.0"
+    data["CFBundleVersion"] = "4"
     return plistlib.dumps(data, fmt=fmt, sort_keys=False)
 
 

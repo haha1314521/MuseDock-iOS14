@@ -45,8 +45,8 @@ jobs:
           xcrun --sdk iphoneos clang \
             -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" \
             -dynamiclib -fobjc-arc -O2 \
-            -framework Foundation -framework UIKit -framework CoreGraphics \
-            tools/muse_dock.m -o dist/libMuseDock.dylib
+            -framework Foundation -framework UIKit -framework CoreGraphics -framework Security \
+            tools/muse_dock.m tools/muse_proxy.m -o dist/libMuseDock.dylib
           ldid -S dist/libMuseDock.dylib
           ls -lh dist/libMuseDock.dylib
 
@@ -66,7 +66,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.1
+          tag_name: v2.1.0
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -75,6 +75,7 @@ jobs:
             - 每个账号使用独立的 Gecko 数据目录，Cookie / 登录态 / 标签页互不相通
             - App 内右上角悬浮「账号 N」按钮：点开选账号，可左滑重命名；切换后 App 会退出，重新点桌面图标即进入所选账号
             - 账号 1~10 沿用旧版 MuseDock 面板里写过的名称/备注
+            - v2.1.0 新增全局代理（抽屉右上角地球图标）：HTTP / SOCKS5，支持用户名密码、HTTP 代理 TLS 加密、测试代理；测试通过才能保存。只对 App 内网页生效，保存后退出并重新打开应用生效；每个账号的 Gecko 配置都会自动写入代理设置。
 
             安装：TrollStore 安装 Muse.ipa（可直接覆盖旧版 MuseDock 面板；旧的 Muse1~10 分身可以自行卸载）。
           files: |
