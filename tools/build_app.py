@@ -29,6 +29,7 @@ OPENIN_PLIST = OPENIN_DIR + "/Info.plist"
 DYLIB_NAME = "libMuseDock.dylib"
 DYLIB_REL = APP + "/Frameworks/" + DYLIB_NAME
 DYLIB_LOAD = "@executable_path/Frameworks/" + DYLIB_NAME
+RELAUNCH_HELPER_REL = APP + "/muse-relaunch-helper"
 READER_EXT_DIR = APP + "/Frameworks/GeckoView.framework/Frameworks/extensions/readerview"
 READER_MANIFEST = READER_EXT_DIR + "/manifest.json"
 HELPER_DIR_LOCAL = Path(__file__).resolve().parent / "extension"
@@ -43,8 +44,8 @@ def patch_main_plist(raw, bundle_id, display):
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
     data["CFBundleName"] = "Muse"
-    data["CFBundleShortVersionString"] = "3.0.5"
-    data["CFBundleVersion"] = "14"
+    data["CFBundleShortVersionString"] = "3.0.6"
+    data["CFBundleVersion"] = "15"
     data["NSPhotoLibraryUsageDescription"] = "选择账号头像需要访问相册。"
     url_types = data.get("CFBundleURLTypes") or []
     for item in url_types:
@@ -64,8 +65,8 @@ def patch_extension_plist(raw, bundle_id, display):
     data = plistlib.loads(raw)
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
-    data["CFBundleShortVersionString"] = "3.0.5"
-    data["CFBundleVersion"] = "14"
+    data["CFBundleShortVersionString"] = "3.0.6"
+    data["CFBundleVersion"] = "15"
     return plistlib.dumps(data, fmt=fmt, sort_keys=False)
 
 
@@ -103,6 +104,7 @@ def main():
     parser.add_argument("--reynard", required=True, help="Reynard-TrollStore.tipa")
     parser.add_argument("--out", required=True, help="output directory")
     parser.add_argument("--dylib", required=True, help="compiled libMuseDock.dylib")
+    parser.add_argument("--relaunch-helper", default=None, help="signed muse-relaunch-helper executable")
     parser.add_argument("--entitlements", required=True, help="entitlements template directory")
     parser.add_argument("--bundle-id", default=DEFAULT_BUNDLE_ID)
     parser.add_argument("--display-name", default=DEFAULT_DISPLAY)
@@ -116,6 +118,7 @@ def main():
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     dylib_bytes = Path(args.dylib).read_bytes()
+    relaunch_helper_bytes = Path(args.relaunch_helper).read_bytes() if args.relaunch_helper else None
     ent_dir = Path(args.entitlements)
     main_tpl = (ent_dir / "Reynard.private.entitlements").read_text(encoding="utf-8")
     helper_tpl = (ent_dir / "Reynard-Helper.private.entitlements").read_text(encoding="utf-8")
@@ -205,6 +208,12 @@ def main():
                 zi.create_system = 3
                 zi.external_attr = 0o100755 << 16
                 zout.writestr(zi, dylib_bytes)
+                if relaunch_helper_bytes:
+                    zi = zipfile.ZipInfo(RELAUNCH_HELPER_REL, date_time=(2026, 1, 1, 0, 0, 0))
+                    zi.compress_type = zipfile.ZIP_DEFLATED
+                    zi.create_system = 3
+                    zi.external_attr = 0o100755 << 16
+                    zout.writestr(zi, relaunch_helper_bytes)
                 for rel_name, local_name in (("musedock-content.js", "musedock-content.js"),
                                              ("musedock-background.js", "musedock-background.js")):
                     data = (HELPER_DIR_LOCAL / local_name).read_bytes()

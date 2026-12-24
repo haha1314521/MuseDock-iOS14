@@ -49,6 +49,12 @@ jobs:
             tools/muse_dock.m tools/muse_proxy.m tools/muse_usage.m tools/muse_fullscreen.m tools/muse_gestures.m -o dist/libMuseDock.dylib
           ldid -S dist/libMuseDock.dylib
           ls -lh dist/libMuseDock.dylib
+          xcrun --sdk iphoneos clang \
+            -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" \
+            -fobjc-arc -O2 -framework Foundation \
+            tools/muse_relaunch_helper.m -o dist/muse-relaunch-helper
+          ldid -Stools/entitlements/RelaunchHelper.entitlements dist/muse-relaunch-helper
+          ls -lh dist/muse-relaunch-helper
 
       - name: Build single-app Muse IPA
         run: |
@@ -57,6 +63,7 @@ jobs:
             --reynard Reynard-TrollStore.tipa \
             --out dist \
             --dylib dist/libMuseDock.dylib \
+            --relaunch-helper dist/muse-relaunch-helper \
             --entitlements tools/entitlements \
             --bundle-id com.haha1314521.musedock \
             --display-name "Muse多账号" \
@@ -66,7 +73,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.5
+          tag_name: v3.0.6
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -86,6 +93,7 @@ jobs:
             - v3.0.3 自动重开改为先派生一个同程序短命子进程，等主进程退出后再由子进程拉起自身（解决直接调用后立刻退出仍停在桌面）；首次进入账号改为监听真实页面心跳，未加载到页面会在 1.2s 后新建标签重试（最多 3 次，每次等 8s），新账号也能进入 Muse/登录页。
             - v3.0.4 首次进入加载页：页面加载完成前显示「正在加载 Muse」转圈 + 提示，页面就绪后自动淡出；超过 9 秒显示「重新加载」按钮，顶部账号栏仍可操作。
             - v3.0.5 修复登录页输入框点不动/弹不出键盘：保持 Reynard 主窗口为 key window（悬浮栏窗口不再抢占），设置/编辑弹窗打开时临时用悬浮窗口键盘、关闭后自动切回主窗口。
+            - v3.0.6 自动重开改用 App 包内独立的小助手可执行文件（muse-relaunch-helper，单独 ldid 签名），等主进程退出后优先用 SBSLaunchApplicationWithIdentifier、失败再用 LSApplicationWorkspace 拉起 App；不再只靠派生的同程序子进程。
 
             安装：TrollStore 安装 Muse.ipa（可直接覆盖旧版 MuseDock 面板；旧的 Muse1~10 分身可以自行卸载）。
           files: |

@@ -99,10 +99,34 @@ static void MDRelaunchHelperRun(void) {
 }
 
 static void MDRelaunchApplication(void) {
-    NSString *executable = [[NSBundle mainBundle] executablePath];
+    NSBundle *bundle = [NSBundle mainBundle];
+    NSString *bundleID = [bundle bundleIdentifier];
+    if (bundleID.length == 0) {
+        bundleID = @"com.haha1314521.musedock";
+    }
+    char **envp = *_NSGetEnviron();
+
+    // Preferred: a tiny standalone helper executable inside the app bundle.
+    // Running a separate binary avoids being treated as the app process itself
+    // while asking SpringBoard / LaunchServices to reopen the app.
+    NSString *helper = [bundle.bundlePath stringByAppendingPathComponent:@"muse-relaunch-helper"];
+    if ([[NSFileManager defaultManager] isExecutableFileAtPath:helper]) {
+        chmod(helper.fileSystemRepresentation, 0755);
+        char *const helperArgv[] = {
+            (char *)helper.fileSystemRepresentation,
+            (char *)bundleID.fileSystemRepresentation,
+            NULL
+        };
+        pid_t pid = 0;
+        int rc = posix_spawn(&pid, helper.fileSystemRepresentation, NULL, NULL, helperArgv, envp);
+        if (rc == 0) {
+            exit(0);
+        }
+    }
+
+    NSString *executable = [bundle executablePath];
     if (executable.length > 0) {
         setenv("MUSEDOCK_RELAUNCHER", "1", 1);
-        char **envp = *_NSGetEnviron();
         char *const argv[] = {(char *)executable.fileSystemRepresentation, NULL};
         pid_t pid = 0;
         int rc = posix_spawn(&pid, executable.fileSystemRepresentation, NULL, NULL, argv, envp);
