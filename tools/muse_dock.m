@@ -2,7 +2,9 @@
 #import <Foundation/Foundation.h>
 #import <sys/stat.h>
 #import <unistd.h>
+#import <math.h>
 #import "muse_proxy.h"
+#import "muse_usage.h"
 
 // Single-app Muse multi-account support for Reynard (Gecko) on iOS 14+.
 //
@@ -196,6 +198,7 @@ static void MDPrepareSlot(NSInteger slot) {
     setenv("MOZ_LOCAL_APP_DATA", localDir.fileSystemRepresentation, 1);
 
     MDProxyPrepareForSlot(slotRoot);
+    MDUsageStart(slot);
 }
 
 #pragma mark - Overlay window
@@ -226,10 +229,12 @@ static void MDPrepareSlot(NSInteger slot) {
 @property (nonatomic, strong) UILabel *avatarLabel;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UILabel *subtitleLabel;
+@property (nonatomic, strong) UILabel *usageLabel;
+@property (nonatomic, strong) UIView *onlineDot;
 @property (nonatomic, strong) UILabel *badgeLabel;
 @property (nonatomic, strong) UIButton *editButton;
 @property (nonatomic, copy) void (^onEdit)(void);
-- (void)configureWithSlot:(NSInteger)slot name:(NSString *)name note:(NSString *)note active:(BOOL)active glyph:(NSString *)glyph;
+- (void)configureWithSlot:(NSInteger)slot name:(NSString *)name note:(NSString *)note active:(BOOL)active glyph:(NSString *)glyph usageText:(NSString *)usageText usageColor:(UIColor *)usageColor online:(BOOL)online;
 @end
 
 @implementation MDAccountCell
@@ -267,6 +272,18 @@ static void MDPrepareSlot(NSInteger slot) {
         _subtitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         [_cardView addSubview:_subtitleLabel];
 
+        _usageLabel = [[UILabel alloc] init];
+        _usageLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+        _usageLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+        _usageLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [_cardView addSubview:_usageLabel];
+
+        _onlineDot = [[UIView alloc] init];
+        _onlineDot.backgroundColor = MDColorHex(0x4A4F57, 1.0);
+        _onlineDot.layer.cornerRadius = 5.5;
+        _onlineDot.layer.borderWidth = 1.6;
+        [_cardView addSubview:_onlineDot];
+
         _badgeLabel = [[UILabel alloc] init];
         _badgeLabel.text = @"当前";
         _badgeLabel.textAlignment = NSTextAlignmentCenter;
@@ -292,10 +309,14 @@ static void MDPrepareSlot(NSInteger slot) {
     }
 }
 
-- (void)configureWithSlot:(NSInteger)slot name:(NSString *)name note:(NSString *)note active:(BOOL)active glyph:(NSString *)glyph {
+- (void)configureWithSlot:(NSInteger)slot name:(NSString *)name note:(NSString *)note active:(BOOL)active glyph:(NSString *)glyph usageText:(NSString *)usageText usageColor:(UIColor *)usageColor online:(BOOL)online {
     self.avatarLabel.text = glyph;
     self.titleLabel.text = name;
     self.subtitleLabel.text = note.length > 0 ? note : @"独立 Gecko 登录环境";
+    self.usageLabel.text = usageText;
+    self.usageLabel.textColor = usageColor;
+    self.onlineDot.backgroundColor = online ? MDColorHex(MD_GREEN, 1.0) : MDColorHex(0x4A4F57, 1.0);
+    self.onlineDot.layer.borderColor = (active ? MDColorHex(MD_ROW_ACTIVE, 1.0) : MDColorHex(MD_CARD_BG, 1.0)).CGColor;
 
     self.cardView.backgroundColor = active ? MDColorHex(MD_ROW_ACTIVE, 1.0) : MDColorHex(MD_CARD_BG, 1.0);
     self.cardView.layer.borderWidth = active ? 0.8 : 0.0;
@@ -318,6 +339,7 @@ static void MDPrepareSlot(NSInteger slot) {
 
     self.avatarView.frame = CGRectMake(14.0, (h - 40.0) / 2.0, 40.0, 40.0);
     self.avatarLabel.frame = self.avatarView.bounds;
+    self.onlineDot.frame = CGRectMake(CGRectGetMaxX(self.avatarView.frame) - 10.0, CGRectGetMaxY(self.avatarView.frame) - 10.0, 11.0, 11.0);
     self.editButton.frame = CGRectMake(cardBounds.size.width - 12.0 - 30.0, (h - 30.0) / 2.0, 30.0, 30.0);
 
     CGFloat badgeWidth = 42.0;
@@ -327,8 +349,9 @@ static void MDPrepareSlot(NSInteger slot) {
     CGFloat textX = CGRectGetMaxX(self.avatarView.frame) + 12.0;
     CGFloat rightLimit = self.badgeLabel.hidden ? (CGRectGetMinX(self.editButton.frame) - 8.0) : (badgeX - 8.0);
     CGFloat textWidth = MAX(0.0, rightLimit - textX);
-    self.titleLabel.frame = CGRectMake(textX, h / 2.0 - 21.0, textWidth, 22.0);
-    self.subtitleLabel.frame = CGRectMake(textX, h / 2.0 + 1.0, textWidth, 18.0);
+    self.titleLabel.frame = CGRectMake(textX, 8.0, textWidth, 22.0);
+    self.subtitleLabel.frame = CGRectMake(textX, 30.0, textWidth, 17.0);
+    self.usageLabel.frame = CGRectMake(textX, 48.0, textWidth, 16.0);
 }
 
 @end
@@ -401,6 +424,10 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
                                              selector:@selector(refreshProxyIndicators)
                                                  name:MDProxySettingsDidChangeNotification
                                                object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(usageChanged)
+                                                 name:MDUsageDidChangeNotification
+                                               object:nil];
 
     self.sectionLabel = [[UILabel alloc] init];
     self.sectionLabel.text = @"账号列表";
@@ -411,7 +438,7 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
     self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     self.tableView.backgroundColor = MDColorHex(MD_DRAWER_BG, 1.0);
     self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
-    self.tableView.rowHeight = 78.0;
+    self.tableView.rowHeight = 92.0;
     self.tableView.dataSource = self;
     self.tableView.delegate = self;
     self.tableView.showsVerticalScrollIndicator = YES;
@@ -455,6 +482,14 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self refreshProxyIndicators];
+}
+
+- (void)usageChanged {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.isViewLoaded) {
+            [self.tableView reloadData];
+        }
+    });
 }
 
 - (void)refreshProxyIndicators {
@@ -519,7 +554,25 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
     NSString *name = [store nameForSlot:slot];
     NSString *note = [store noteForSlot:slot];
     NSString *glyph = [store glyphForSlot:slot name:name];
-    [cell configureWithSlot:slot name:name note:note active:(slot == active) glyph:glyph];
+
+    BOOL hasUsage = NO;
+    double percent = MDUsagePercentForSlot(slot, &hasUsage);
+    NSString *usageText = nil;
+    UIColor *usageColor = MDColorHex(MD_TEXT_DIM, 1.0);
+    if (hasUsage) {
+        NSString *percentText;
+        if (fabs(percent - round(percent)) < 0.05) {
+            percentText = [NSString stringWithFormat:@"%.0f%%", percent];
+        } else {
+            percentText = [NSString stringWithFormat:@"%.1f%%", percent];
+        }
+        usageText = [NSString stringWithFormat:@"额度已用 %@", percentText];
+        usageColor = percent >= 90.0 ? MDColorHex(0xFF6B6B, 1.0) : MDColorHex(MD_TEXT_MUTED, 1.0);
+    } else {
+        usageText = @"额度未获取（打开用量页后自动更新）";
+    }
+    BOOL online = MDUsageOnlineForSlot(slot, NULL);
+    [cell configureWithSlot:slot name:name note:note active:(slot == active) glyph:glyph usageText:usageText usageColor:usageColor online:online];
     __weak typeof(self) weakSelf = self;
     cell.onEdit = ^{
         [weakSelf promptRenameForSlot:slot];

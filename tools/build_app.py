@@ -8,6 +8,7 @@ The single .ipa is the official Reynard-TrollStore.tipa with:
 """
 
 import argparse
+import json
 import plistlib
 import re
 import subprocess
@@ -28,6 +29,9 @@ OPENIN_PLIST = OPENIN_DIR + "/Info.plist"
 DYLIB_NAME = "libMuseDock.dylib"
 DYLIB_REL = APP + "/Frameworks/" + DYLIB_NAME
 DYLIB_LOAD = "@executable_path/Frameworks/" + DYLIB_NAME
+READER_EXT_DIR = APP + "/Frameworks/GeckoView.framework/Frameworks/extensions/readerview"
+READER_MANIFEST = READER_EXT_DIR + "/manifest.json"
+HELPER_DIR_LOCAL = Path(__file__).resolve().parent / "extension"
 
 DEFAULT_BUNDLE_ID = "com.haha1314521.musedock"
 DEFAULT_DISPLAY = "Muse多账号"
@@ -39,8 +43,8 @@ def patch_main_plist(raw, bundle_id, display):
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
     data["CFBundleName"] = "Muse"
-    data["CFBundleShortVersionString"] = "2.1.0"
-    data["CFBundleVersion"] = "4"
+    data["CFBundleShortVersionString"] = "2.2.0"
+    data["CFBundleVersion"] = "5"
     url_types = data.get("CFBundleURLTypes") or []
     for item in url_types:
         if isinstance(item, dict):
@@ -59,8 +63,8 @@ def patch_extension_plist(raw, bundle_id, display):
     data = plistlib.loads(raw)
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
-    data["CFBundleShortVersionString"] = "2.1.0"
-    data["CFBundleVersion"] = "4"
+    data["CFBundleShortVersionString"] = "2.2.0"
+    data["CFBundleVersion"] = "5"
     return plistlib.dumps(data, fmt=fmt, sort_keys=False)
 
 
@@ -148,6 +152,29 @@ def main():
                 sign_with_ldid(ldid, openin_path, openin_tpl, bundle_id + ".OpenIn")
             openin_bytes = openin_path.read_bytes()
 
+            # Piggyback on the built-in readerview extension (always installed by
+            # ReaderModeController) to inject our usage/login probe into muse.ai
+            # pages without recompiling Gecko.
+            if READER_MANIFEST not in names:
+                raise SystemExit("Reynard tipa missing built-in readerview manifest")
+            manifest = json.loads(zin.read(READER_MANIFEST).decode("utf-8"))
+            manifest["version"] = "1.0.1"
+            content_scripts = manifest.get("content_scripts") or []
+            for entry in content_scripts:
+                if isinstance(entry, dict) and "<all_urls>" in (entry.get("matches") or []):
+                    js_list = entry.setdefault("js", [])
+                    if "musedock-content.js" not in js_list:
+                        js_list.append("musedock-content.js")
+            background = manifest.setdefault("background", {})
+            bg_scripts = background.setdefault("scripts", [])
+            if "musedock-background.js" not in bg_scripts:
+                bg_scripts.append("musedock-background.js")
+            permissions = manifest.setdefault("permissions", [])
+            for perm in ("cookies", "tabs"):
+                if perm not in permissions:
+                    permissions.append(perm)
+            manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+
             modified = {
                 MAIN_BIN: main_bytes,
                 MAIN_PLIST: patch_main_plist(zin.read(MAIN_PLIST), bundle_id, display),
@@ -155,6 +182,7 @@ def main():
                 HELPER_PLIST: patch_extension_plist(zin.read(HELPER_PLIST), bundle_id + ".Helper", "Muse Helper"),
                 OPENIN_BIN: openin_bytes,
                 OPENIN_PLIST: patch_extension_plist(zin.read(OPENIN_PLIST), bundle_id + ".OpenIn", "Open in Muse"),
+                READER_MANIFEST: manifest_bytes,
             }
 
             out_path = out_dir / args.output_name
@@ -176,6 +204,14 @@ def main():
                 zi.create_system = 3
                 zi.external_attr = 0o100755 << 16
                 zout.writestr(zi, dylib_bytes)
+                for rel_name, local_name in (("musedock-content.js", "musedock-content.js"),
+                                             ("musedock-background.js", "musedock-background.js")):
+                    data = (HELPER_DIR_LOCAL / local_name).read_bytes()
+                    zi = zipfile.ZipInfo(READER_EXT_DIR + "/" + rel_name, date_time=(2026, 1, 1, 0, 0, 0))
+                    zi.compress_type = zipfile.ZIP_DEFLATED
+                    zi.create_system = 3
+                    zi.external_attr = 0o100644 << 16
+                    zout.writestr(zi, data)
 
             print(f"wrote {out_path} ({out_path.stat().st_size / 1e6:.1f} MB)")
 
