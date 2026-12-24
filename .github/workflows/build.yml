@@ -45,7 +45,7 @@ jobs:
           xcrun --sdk iphoneos clang \
             -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" \
             -dynamiclib -fobjc-arc -O2 \
-            -framework Foundation -framework UIKit \
+            -framework Foundation -framework UIKit -framework CoreGraphics \
             tools/muse_dock.m -o dist/libMuseDock.dylib
           ldid -S dist/libMuseDock.dylib
           ls -lh dist/libMuseDock.dylib
