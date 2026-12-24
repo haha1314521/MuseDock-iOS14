@@ -1096,7 +1096,7 @@ static int MDStartRelay(MDProxySettings *cfg, uint16_t *outPort) {
 
 #pragma mark - Profile / user.js
 
-static NSString *MDResolveProfileDirectory(NSString *dataRoot) {
+static NSString *MDResolveProfileDirectory(NSString *dataRoot, BOOL createIfMissing) {
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm createDirectoryAtPath:dataRoot withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *iniPath = [dataRoot stringByAppendingPathComponent:@"profiles.ini"];
@@ -1159,6 +1159,9 @@ static NSString *MDResolveProfileDirectory(NSString *dataRoot) {
         }
     }
     if (chosenPath.length == 0) {
+        if (!createIfMissing) {
+            return nil;
+        }
         chosenPath = [dataRoot stringByAppendingPathComponent:@"Profiles/musedock.default"];
         [fm createDirectoryAtPath:chosenPath withIntermediateDirectories:YES attributes:nil error:nil];
         if (![fm fileExistsAtPath:iniPath]) {
@@ -1213,12 +1216,23 @@ void MDProxyPrepareForSlot(NSString *slotRoot) {
         setenv("MOZ_LEGACY_PROFILES", "1", 1);
         MDProxySettings *cfg = [MDProxySettings load];
         NSString *dataRoot = [slotRoot stringByAppendingPathComponent:@"data/.mozilla/firefox"];
-        NSString *profileDir = MDResolveProfileDirectory(dataRoot);
-        uint16_t relayPort = 0;
-        if (cfg.enabled && [cfg isValid]) {
-            if (MDStartRelay(cfg, &relayPort) < 0) {
-                relayPort = 0;
+        BOOL wantProxy = cfg.enabled && [cfg isValid];
+        if (!wantProxy) {
+            // Do not pre-create a profile when no proxy is configured; only clean
+            // up a user.js this app wrote earlier.
+            NSString *existingDir = MDResolveProfileDirectory(dataRoot, NO);
+            if (existingDir.length > 0) {
+                NSString *userJS = [existingDir stringByAppendingPathComponent:@"user.js"];
+                if ([[NSFileManager defaultManager] fileExistsAtPath:userJS]) {
+                    MDWriteUserJS(existingDir, 0);
+                }
             }
+            return;
+        }
+        NSString *profileDir = MDResolveProfileDirectory(dataRoot, YES);
+        uint16_t relayPort = 0;
+        if (MDStartRelay(cfg, &relayPort) < 0) {
+            relayPort = 0;
         }
         MDWriteUserJS(profileDir, relayPort);
     }
