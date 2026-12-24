@@ -3,6 +3,7 @@
 #import <sys/stat.h>
 #import <unistd.h>
 #import <math.h>
+#import <dlfcn.h>
 #import "muse_proxy.h"
 #import "muse_usage.h"
 #import "muse_fullscreen.h"
@@ -38,6 +39,48 @@ static UIColor *MDColorHex(uint32_t hex, CGFloat alpha) {
 #define MD_ROW_ACTIVE    0x1B2740
 #define MD_TILE_BG       0x252932
 #define MD_FAB_BG        0x1A1F2A
+
+static void MDRelaunchApplication(void) {
+    NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier];
+    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    if (!workspaceClass) {
+        dlopen("/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_NOW);
+        workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    }
+    if (!workspaceClass) {
+        dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_NOW);
+        workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    }
+    id workspace = nil;
+    if (workspaceClass && [workspaceClass respondsToSelector:@selector(defaultWorkspace)]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+        workspace = [(id)workspaceClass performSelector:@selector(defaultWorkspace)];
+#pragma clang diagnostic pop
+    }
+    BOOL requested = NO;
+    if (workspace && bundleID.length > 0) {
+        SEL openSelector = NSSelectorFromString(@"openApplicationWithBundleID:");
+        if ([workspace respondsToSelector:openSelector]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+            [(id)workspace performSelector:openSelector withObject:bundleID];
+#pragma clang diagnostic pop
+            requested = YES;
+        }
+    }
+    if (!requested && bundleID.length > 0) {
+        void *sbs = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
+        if (sbs) {
+            typedef int (*MDLaunchFn)(CFStringRef, Boolean);
+            MDLaunchFn launch = (MDLaunchFn)dlsym(sbs, "SBSLaunchApplicationWithIdentifier");
+            if (launch) {
+                launch((__bridge CFStringRef)bundleID, false);
+            }
+        }
+    }
+    exit(0);
+}
 
 static void MDApplyStoredAppearance(void) {
     NSString *mode = [[NSUserDefaults standardUserDefaults] stringForKey:@"musedock.appearance"];
@@ -941,7 +984,7 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
     [alert addAction:[UIAlertAction actionWithTitle:@"退出并切换" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [store setActiveSlot:slot];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            exit(0);
+            MDRelaunchApplication();
         });
     }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -976,7 +1019,7 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
         }
         [store setActiveSlot:added];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            exit(0);
+            MDRelaunchApplication();
         });
     }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -1373,7 +1416,7 @@ static NSString *MDTrimText(NSString *value) {
     [alert addAction:[UIAlertAction actionWithTitle:@"稍后" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"退出应用" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            exit(0);
+            MDRelaunchApplication();
         });
     }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -1768,7 +1811,7 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
         [[NSNotificationCenter defaultCenter] postNotificationName:MDStoreDidChangeNotification object:nil];
         if (wasActive) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                exit(0);
+                MDRelaunchApplication();
             });
         } else {
             [weakSelf closeSelf];
@@ -2193,7 +2236,7 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
         [alert addAction:[UIAlertAction actionWithTitle:@"退出并清理" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
             [store clearCacheForSlot:slot];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                exit(0);
+                MDRelaunchApplication();
             });
         }]];
         [self presentViewController:alert animated:YES completion:nil];
@@ -2216,7 +2259,7 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
     [alert addAction:[UIAlertAction actionWithTitle:@"清理并退出" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [[MDStore shared] scheduleClearAllCaches];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            exit(0);
+            MDRelaunchApplication();
         });
     }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -2242,7 +2285,7 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
         [s removeSlot:slot];
         if (wasActive) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                exit(0);
+                MDRelaunchApplication();
             });
         } else if (weakSelf.isViewLoaded) {
             [weakSelf.tableView reloadData];
@@ -2279,7 +2322,7 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
         }
         [store setActiveSlot:added];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            exit(0);
+            MDRelaunchApplication();
         });
     }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -2612,7 +2655,7 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
     [alert addAction:[UIAlertAction actionWithTitle:@"退出并切换" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [store setActiveSlot:slot];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            exit(0);
+            MDRelaunchApplication();
         });
     }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -2646,7 +2689,7 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
         }
         [store setActiveSlot:added];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            exit(0);
+            MDRelaunchApplication();
         });
     }]];
     [self presentViewController:alert animated:YES completion:nil];

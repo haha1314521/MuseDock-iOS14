@@ -43,8 +43,8 @@ def patch_main_plist(raw, bundle_id, display):
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
     data["CFBundleName"] = "Muse"
-    data["CFBundleShortVersionString"] = "3.0.1"
-    data["CFBundleVersion"] = "10"
+    data["CFBundleShortVersionString"] = "3.0.2"
+    data["CFBundleVersion"] = "11"
     data["NSPhotoLibraryUsageDescription"] = "选择账号头像需要访问相册。"
     url_types = data.get("CFBundleURLTypes") or []
     for item in url_types:
@@ -64,8 +64,8 @@ def patch_extension_plist(raw, bundle_id, display):
     data = plistlib.loads(raw)
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
-    data["CFBundleShortVersionString"] = "3.0.1"
-    data["CFBundleVersion"] = "10"
+    data["CFBundleShortVersionString"] = "3.0.2"
+    data["CFBundleVersion"] = "11"
     return plistlib.dumps(data, fmt=fmt, sort_keys=False)
 
 
