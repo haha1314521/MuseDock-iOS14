@@ -1,24 +1,38 @@
 // Injected into every muse.ai page by the built-in readerview WebExtension
-// (patched into the app bundle). Scrapes Muse's usage percent from DOM and
-// Next.js server-action responses, then reports it to the native dylib's
-// local control server through the background script.
+// (patched into the app bundle at document_start). Scrapes Muse's usage
+// percent from page fetch/XHR responses, embedded Next.js script payloads and
+// visible DOM, then reports it to the native dylib's local control server.
 (function () {
   if (!/(^|\.)muse\.ai$/i.test(location.hostname)) return;
   if (window.__museDockUsageProbe) return;
   window.__museDockUsageProbe = true;
 
+  var lastSentValue = -1, lastSentAt = 0;
   function send(v) {
+    v = Number(v);
+    if (!isFinite(v) || v < 0 || v > 100) return;
+    var now = Date.now();
+    if (v === lastSentValue && now - lastSentAt < 5000) return;
+    lastSentValue = v;
+    lastSentAt = now;
     try {
-      browser.runtime.sendMessage({ type: 'musedock-usage', percent: v });
+      var p = browser.runtime.sendMessage({ type: 'musedock-usage', percent: v });
+      if (p && p.catch) p.catch(function () {});
     } catch (e) {}
   }
 
   function parsePercentUsed(t) {
-    if (!t) return null;
-    var m = t.match(/\\?"percentUsed\\?"\s*:\s*(\d+(?:\.\d+)?)/);
+    if (!t || typeof t !== 'string') return null;
+    if (t.indexOf('percentUsed') < 0 && t.indexOf('percent_used') < 0 &&
+        t.indexOf('usagePercent') < 0 && t.indexOf('usedPercent') < 0 &&
+        t.indexOf('usage_percent') < 0 && t.indexOf('weeklyPercentUsed') < 0) {
+      return null;
+    }
+    var re = /(?:\\?["'])?(?:percentUsed|percent_used|usagePercent|usedPercent|usage_percent|weeklyPercentUsed)(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(\d{1,3}(?:\.\d+)?)/i;
+    var m = t.match(re);
     if (!m) return null;
     var v = parseFloat(m[1]);
-    return (v >= 0 && v <= 100) ? v : null;
+    return (isFinite(v) && v >= 0 && v <= 100) ? v : null;
   }
 
   function scanText(t) {
@@ -26,15 +40,16 @@
     var pv = parsePercentUsed(t);
     if (pv !== null) { send(pv); return true; }
     var patterns = [
-      /(\d{1,3}(?:\.\d+)?)\s*%\s*(?:used|已使用|已用)/i,
-      /(?:used|已使用|已用)[^%]{0,20}?(\d{1,3}(?:\.\d+)?)\s*%/i,
-      /(?:额度|用量|使用量)[^%]{0,40}?(\d{1,3}(?:\.\d+)?)\s*%/
+      /(\d{1,3}(?:\.\d+)?)\s*%\s*(?:used|已使用|已用|of\s+(?:weekly\s+)?quota)/i,
+      /(?:used|已使用|已用|usage|quota)[^%\d]{0,24}?(\d{1,3}(?:\.\d+)?)\s*%/i,
+      /(?:额度|用量|使用量|剩余额度)[^%\d]{0,40}?(\d{1,3}(?:\.\d+)?)\s*%/,
+      /(\d{1,3}(?:\.\d+)?)\s*%[^%]{0,12}(?:额度|用量|剩余)/
     ];
     for (var i = 0; i < patterns.length; i++) {
       var m = t.match(patterns[i]);
       if (m) {
         var v = parseFloat(m[1]);
-        if (v >= 0 && v <= 100) { send(v); return true; }
+        if (isFinite(v) && v >= 0 && v <= 100) { send(v); return true; }
       }
     }
     return false;
@@ -49,78 +64,146 @@
   document.addEventListener('focusout', function () { editableFocused = false; }, true);
   function isTyping() { return editableFocused || (Date.now() - lastInputAt < 3000); }
 
+  function scanScripts() {
+    try {
+      var scripts = document.scripts || [];
+      var limit = Math.min(scripts.length, 80);
+      for (var i = 0; i < limit; i++) {
+        var t = scripts[i] && scripts[i].textContent;
+        if (!t || t.length > 1500000) continue;
+        if (t.indexOf('percentUsed') >= 0 || t.indexOf('percent_used') >= 0 ||
+            t.indexOf('usagePercent') >= 0 || t.indexOf('usedPercent') >= 0) {
+          if (scanText(t)) return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
   function scanAll() {
     if (isTyping() || window.__musePaused) return;
-    try { scanText(document.body ? document.body.innerText : ''); } catch (e) {}
+    var bodyText = '';
+    try { bodyText = document.body ? document.body.innerText : ''; } catch (e) {}
+    if (scanText(bodyText)) return;
+    scanScripts();
   }
 
   function headerVal(headers, name) {
     if (!headers) return null;
     try { if (typeof headers.get === 'function') return headers.get(name); } catch (e) {}
-    if (Array.isArray(headers)) {
-      for (var i = 0; i < headers.length; i++) {
-        if (headers[i] && String(headers[i][0]).toLowerCase() === name) return headers[i][1];
+    try {
+      if (Array.isArray(headers)) {
+        for (var i = 0; i < headers.length; i++) {
+          if (headers[i] && String(headers[i][0]).toLowerCase() === name) return headers[i][1];
+        }
+        return null;
       }
-      return null;
-    }
-    for (var k in headers) { if (k.toLowerCase() === name) return headers[k]; }
+      for (var k in headers) {
+        if (String(k).toLowerCase() === name) return headers[k];
+      }
+    } catch (e) {}
     return null;
   }
 
-  var ofetch = window.fetch;
-  if (ofetch) {
-    window.fetch = function () {
-      var input = arguments[0];
-      var init = arguments[1] || {};
+  // Page scripts may run in a separate JS compartment from the content
+  // script, so window.fetch overrides made here only take effect if applied
+  // to wrappedJSObject. Install the hanging hooks there before page scripts
+  // issue their initial data requests.
+  var PAGE = window;
+  try { if (window.wrappedJSObject) PAGE = window.wrappedJSObject; } catch (e) {}
+  var rawFetch = window.fetch;
+
+  function installPageFetch() {
+    var origFetch = null;
+    try { origFetch = PAGE.fetch; } catch (e) {}
+    if (typeof origFetch !== 'function') return;
+    try { if (PAGE.__museDockFetchWrapped) return; } catch (e) {}
+
+    function wrappedFetch() {
+      var args = arguments;
+      var input = args[0], init = args[1] || {};
       var reqUrl = (input && input.url) ? input.url : input;
       var method = String(init.method || (input && input.method) || 'GET').toUpperCase();
-      var action = headerVal(init.headers, 'next-action') ||
-                   headerVal(input && input.headers, 'next-action');
-      var bodyPromise;
-      if (init.body != null) {
-        bodyPromise = Promise.resolve(typeof init.body === 'string' ? init.body : null);
-      } else if (input && typeof input.clone === 'function') {
-        bodyPromise = input.clone().text().catch(function () { return null; });
-      } else {
-        bodyPromise = Promise.resolve(null);
-      }
-      var inspect = false;
+      var action = null;
       try {
-        var u0 = new URL(reqUrl, location.href);
-        inspect = u0.origin === location.origin &&
-          ((method === 'POST' && u0.pathname === '/') ||
-           /usage|subscription|quota|billing/i.test(u0.pathname));
+        action = headerVal(init.headers, 'next-action') ||
+                 headerVal(input && input.headers, 'next-action');
       } catch (e) {}
-      if (!inspect) return ofetch.apply(this, arguments);
-      return ofetch.apply(this, arguments).then(function (resp) {
-        try {
-          var clen = parseInt(resp.headers.get('content-length') || '0', 10);
-          if (clen > 600000) return resp;
-          resp.clone().text().then(function (t) {
-            if (!t || t.length >= 600000) return;
-            var pv = parsePercentUsed(t);
-            if (pv !== null) send(pv);
+      var bodyPromise;
+      try {
+        if (init.body != null) {
+          bodyPromise = Promise.resolve(typeof init.body === 'string' ? init.body : null);
+        } else if (input && typeof input.clone === 'function') {
+          bodyPromise = Promise.resolve(input.clone().text()).catch(function () { return null; });
+        } else {
+          bodyPromise = Promise.resolve(null);
+        }
+      } catch (e) { bodyPromise = Promise.resolve(null); }
+
+      var inspect = false, u0 = null;
+      try {
+        u0 = new URL(String(reqUrl), location.href);
+        var pname = u0.pathname || '';
+        var skipStatic = /^\/_next\/static\//i.test(pname) ||
+          /\.(?:js|css|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|map)(?:$|\?)/i.test(pname);
+        inspect = u0.origin === location.origin && !skipStatic;
+      } catch (e) {}
+
+      var p = origFetch.apply(PAGE, args);
+      if (!inspect) return p;
+      try {
+        p.then(function (resp) {
+          try {
+            var ct = '';
             try {
-              var u = new URL(reqUrl, location.href);
-              if (method === 'POST' && u.origin === location.origin &&
-                  u.pathname === '/' && action && t.indexOf('percentUsed') >= 0) {
-                bodyPromise.then(function (b) {
-                  if (b != null) {
-                    try {
-                      localStorage.setItem('__museUsageAction', action);
-                      localStorage.setItem('__museUsageBody', b);
-                    } catch (e) {}
-                  }
-                });
-              }
+              ct = (resp && resp.headers && resp.headers.get && resp.headers.get('content-type')) || '';
             } catch (e) {}
-            if (pv === null) scanText(t);
-          });
-        } catch (e) {}
-        return resp;
-      });
-    };
+            if (ct && !/json|text|javascript|xml|x-component|plain/i.test(ct)) return;
+            var clen = 0;
+            try {
+              clen = parseInt((resp.headers && resp.headers.get && resp.headers.get('content-length')) || '0', 10) || 0;
+            } catch (e) {}
+            if (clen > 800000) return;
+            var clone = resp.clone();
+            clone.text().then(function (t) {
+              if (!t || t.length >= 1000000) return;
+              var pv = parsePercentUsed(t);
+              if (pv !== null) {
+                send(pv);
+              } else {
+                scanText(t);
+              }
+              try {
+                if (method === 'POST' && u0 && u0.origin === location.origin &&
+                    u0.pathname === '/' && action && t.indexOf('percentUsed') >= 0) {
+                  bodyPromise.then(function (b) {
+                    if (b != null) {
+                      try {
+                        localStorage.setItem('__museUsageAction', action);
+                        localStorage.setItem('__museUsageBody', b);
+                      } catch (e) {}
+                    }
+                  });
+                }
+              } catch (e) {}
+            }).catch(function () {});
+          } catch (e) {}
+        }).catch(function () {});
+      } catch (e) {}
+      return p;
+    }
+
+    try {
+      if (typeof exportFunction === 'function') {
+        PAGE.fetch = exportFunction(wrappedFetch, PAGE);
+      } else {
+        PAGE.fetch = wrappedFetch;
+      }
+      try { PAGE.__museDockFetchWrapped = true; } catch (e) {}
+    } catch (e) {}
   }
+
+  installPageFetch();
 
   var lastRefresh = 0;
   window.__museRefreshUsage = function (force) {
@@ -138,14 +221,14 @@
     var now = Date.now();
     if (!force && now - lastRefresh < 15000) return;
     lastRefresh = now;
-    if (!ofetch) return;
     var action = null, body = null;
     try {
       action = localStorage.getItem('__museUsageAction');
       body = localStorage.getItem('__museUsageBody');
     } catch (e) {}
     if (!action || body == null) { scanAll(); return; }
-    ofetch('/', {
+    if (!rawFetch) return;
+    rawFetch('/', {
       method: 'POST',
       headers: { 'next-action': action, 'content-type': 'text/plain;charset=UTF-8' },
       credentials: 'include',
@@ -163,12 +246,15 @@
   };
 
   setInterval(function () { window.__museRefreshUsage(); }, 600000);
-  setInterval(scanAll, 5000);
-  document.addEventListener('DOMContentLoaded', scanAll);
+  setInterval(scanAll, 8000);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', scanAll);
+  }
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden) window.__museRefreshUsage();
+    if (!document.hidden) { scanAll(); window.__museRefreshUsage(); }
   });
-  setTimeout(scanAll, 2000);
+  setTimeout(scanAll, 1200);
+  setTimeout(scanAll, 3000);
   setTimeout(function () { window.__museRefreshUsage(); }, 3500);
 })();
 
@@ -204,8 +290,21 @@
       if (res && res.action) run(res.action);
     }, function () { busy = false; });
   }
-  setInterval(poll, 500);
-  poll();
+  var pollStarted = false;
+  function startPoll(){
+    if (pollStarted) return;
+    pollStarted = true;
+    setInterval(poll, 500);
+    poll();
+  }
+  // Keep document_start for page fetch hooks, but only report page heartbeat
+  // after the document is parsed so the loading overlay is not dismissed on a
+  // still-blank page.
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startPoll);
+  } else {
+    startPoll();
+  }
 })();
 
 
@@ -451,11 +550,20 @@
   }
   apply();
   document.addEventListener('DOMContentLoaded', apply);
-  setInterval(apply, 3000);
-  try{
-    new MutationObserver(function(){ apply(); })
-      .observe(document.documentElement, {childList:true, subtree:true});
-  }catch(e){}
+  setInterval(apply, 5000);
+  var applyTimer = null;
+  function scheduleApply(){
+    if (applyTimer) return;
+    applyTimer = setTimeout(function(){ applyTimer = null; apply(); }, 900);
+  }
+  function observeDoc(){
+    if (!document.documentElement) { setTimeout(observeDoc, 30); return; }
+    try{
+      new MutationObserver(scheduleApply)
+        .observe(document.documentElement, {childList:true, subtree:true});
+    }catch(e){}
+  }
+  observeDoc();
 })();
 
 // Appearance override (system / light / dark), controlled from Settings via /state.

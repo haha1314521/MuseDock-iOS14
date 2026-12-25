@@ -2727,7 +2727,7 @@ static void MDScheduleInitialURL(void);
 - (void)beginLoadingOverlay {
     self.loadingFinished = NO;
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf || strongSelf.loadingFinished) {
             return;
@@ -3225,13 +3225,17 @@ static void MDWaitForMusePageAfterTrigger(NSInteger attempt, NSInteger ticks) {
         gMDBootstrapURLLaunched = NO;
         return;
     }
-    if (ticks < 20) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // Wait up to ~20s for the page's content script heartbeat before treating
+    // the new tab as failed. The old 8s retry fired while the first page was
+    // still downloading over a proxy, opening duplicate tabs and making first
+    // load even slower.
+    if (ticks < 80) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             MDWaitForMusePageAfterTrigger(attempt, ticks + 1);
         });
         return;
     }
-    if (attempt < 2) {
+    if (attempt < 1) {
         MDTryTriggerMuseTab(attempt + 1, 0);
         return;
     }
@@ -3252,15 +3256,15 @@ static void MDTryTriggerMuseTab(NSInteger attempt, NSInteger readyPolls) {
         gMDBootstrapURLLaunched = NO;
         return;
     }
-    if (attempt > 2) {
+    if (attempt > 1) {
         gMDBootstrapURLLaunched = NO;
         return;
     }
     UIViewController *browserVC = MDCurrentBrowserViewControllerForLoad();
     SEL selector = NSSelectorFromString(@"newTabKeyCommand:");
     if (!browserVC || browserVC.presentedViewController || ![browserVC respondsToSelector:selector]) {
-        if (readyPolls < 35) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (readyPolls < 100) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 MDTryTriggerMuseTab(attempt, readyPolls + 1);
             });
         } else {
@@ -3294,7 +3298,9 @@ static void MDScheduleInitialURL(void) {
     }
     gMDBootstrapURLLaunched = YES;
     gMDBootstrapBaseline = CFAbsoluteTimeGetCurrent();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // Start opening Muse as soon as the browser view controller is ready
+    // instead of always burning a fixed 1.2s on every first account open.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         MDTryTriggerMuseTab(0, 0);
     });
 }

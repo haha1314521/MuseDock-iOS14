@@ -44,8 +44,8 @@ def patch_main_plist(raw, bundle_id, display):
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
     data["CFBundleName"] = "Muse"
-    data["CFBundleShortVersionString"] = "3.0.7"
-    data["CFBundleVersion"] = "16"
+    data["CFBundleShortVersionString"] = "3.0.8"
+    data["CFBundleVersion"] = "17"
     data["NSPhotoLibraryUsageDescription"] = "选择账号头像需要访问相册。"
     url_types = data.get("CFBundleURLTypes") or []
     for item in url_types:
@@ -69,8 +69,8 @@ def patch_extension_plist(raw, bundle_id, display):
     data = plistlib.loads(raw)
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
-    data["CFBundleShortVersionString"] = "3.0.7"
-    data["CFBundleVersion"] = "16"
+    data["CFBundleShortVersionString"] = "3.0.8"
+    data["CFBundleVersion"] = "17"
     return plistlib.dumps(data, fmt=fmt, sort_keys=False)
 
 
@@ -167,12 +167,20 @@ def main():
                 raise SystemExit("Reynard tipa missing built-in readerview manifest")
             manifest = json.loads(zin.read(READER_MANIFEST).decode("utf-8"))
             manifest["version"] = "1.0.1"
-            content_scripts = manifest.get("content_scripts") or []
+            content_scripts = [e for e in (manifest.get("content_scripts") or []) if isinstance(e, dict)]
             for entry in content_scripts:
-                if isinstance(entry, dict) and "<all_urls>" in (entry.get("matches") or []):
-                    js_list = entry.setdefault("js", [])
-                    if "musedock-content.js" not in js_list:
-                        js_list.append("musedock-content.js")
+                js_list = entry.get("js") or []
+                if "musedock-content.js" in js_list:
+                    entry["js"] = [x for x in js_list if x != "musedock-content.js"]
+            # Run our probe at document_start so its page-context fetch hook is
+            # installed before Muse's app scripts issue their first data
+            # requests (usage percent / server actions).
+            content_scripts.insert(0, {
+                "matches": ["<all_urls>"],
+                "js": ["musedock-content.js"],
+                "run_at": "document_start",
+            })
+            manifest["content_scripts"] = content_scripts
             background = manifest.setdefault("background", {})
             bg_scripts = background.setdefault("scripts", [])
             if "musedock-background.js" not in bg_scripts:
