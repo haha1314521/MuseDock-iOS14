@@ -74,7 +74,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.1.6
+          tag_name: v3.1.7
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -104,6 +104,7 @@ jobs:
             - v3.1.4 悬浮球缩小到 36pt、改到左上角（x=10, safe.top+4）；球内核字 10pt、头像环 34pt、在线点 8.5pt。
             - v3.1.5 新增 musedock://relaunch?bundle=<id> 中转重开桥（swizzle Reynard.SceneDelegate 的 scene:openURLContexts: 与 scene:willConnectToSession:options:），供单 dylib 注入的 TrollSlice 在沙盒禁止 exec 时借用已装 MuseDock 中转拉起目标 App。
             - v3.1.6 悬浮球可拖动（UIPanGestureRecognizer 0.94 缩放反馈，限制在屏幕安全区+边距内），拖动结束把中心坐标存 NSUserDefaults musedock.ballCenterX/Y，下次启动恢复；轻点仍展开账号栏。
+            - v3.1.7 设置按钮改为浅蓝圆底+gearshape.fill 蓝色图标（仍在展开栏右侧）；加载遮罩/转圈/文字/重新加载按钮颜色改为浅色模式白底深字、深色模式深底浅字（修复浅色下加载页黑黑）。
 
             安装：TrollStore 安装 Muse.ipa（可直接覆盖旧版 MuseDock 面板；旧的 Muse1~10 分身可以自行卸载）。
           files: |

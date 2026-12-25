@@ -2701,7 +2701,7 @@ static void MDScheduleInitialURL(void);
 - (void)setupLoadingOverlay {
     UIView *overlay = [[UIView alloc] initWithFrame:self.view.bounds];
     overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    overlay.backgroundColor = MDColorHex(MD_BG, 1.0);
+    overlay.backgroundColor = MDAdaptiveColor(0xFFFFFF, MD_BG);
     overlay.hidden = YES;
     overlay.alpha = 0.0;
     [self.view insertSubview:overlay belowSubview:self.barEffect];
@@ -2721,7 +2721,7 @@ static void MDScheduleInitialURL(void);
     ]];
 
     UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
-    spinner.color = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+    spinner.color = MDAdaptiveColor(0x111111, MD_TEXT_PRIMARY);
     spinner.hidesWhenStopped = NO;
     spinner.transform = CGAffineTransformMakeScale(1.15, 1.15);
     [spinner startAnimating];
@@ -2731,7 +2731,7 @@ static void MDScheduleInitialURL(void);
     UILabel *title = [[UILabel alloc] init];
     title.text = @"正在加载 Muse";
     title.font = [UIFont systemFontOfSize:19 weight:UIFontWeightSemibold];
-    title.textColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
+    title.textColor = MDAdaptiveColor(0x111111, MD_TEXT_PRIMARY);
     title.textAlignment = NSTextAlignmentCenter;
     self.loadingTitleLabel = title;
     [stack addArrangedSubview:title];
@@ -2739,7 +2739,7 @@ static void MDScheduleInitialURL(void);
     UILabel *subtitle = [[UILabel alloc] init];
     subtitle.text = @"正在打开 muse.ai · 未登录将进入登录页\n首次进入账号可能需要几秒钟";
     subtitle.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
-    subtitle.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+    subtitle.textColor = MDAdaptiveColor(0x6B7280, MD_TEXT_MUTED);
     subtitle.textAlignment = NSTextAlignmentCenter;
     subtitle.numberOfLines = 0;
     self.loadingSubtitleLabel = subtitle;
@@ -2747,12 +2747,12 @@ static void MDScheduleInitialURL(void);
 
     UIButton *retry = [UIButton buttonWithType:UIButtonTypeCustom];
     [retry setTitle:@"重新加载" forState:UIControlStateNormal];
-    [retry setTitleColor:MDColorHex(MD_BLUE, 1.0) forState:UIControlStateNormal];
+    [retry setTitleColor:MDAdaptiveColor(0x007AFF, 0x4DA3FF) forState:UIControlStateNormal];
     retry.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    retry.backgroundColor = MDColorHex(MD_CARD_BG, 1.0);
+    retry.backgroundColor = MDAdaptiveColor(0xF2F3F5, MD_CARD_BG);
     retry.layer.cornerRadius = 10.0;
     retry.layer.borderWidth = 0.8;
-    retry.layer.borderColor = MDColorHex(MD_LINE, 1.0).CGColor;
+    retry.layer.borderColor = MDAdaptiveColor(0xE2E3E7, MD_LINE).CGColor;
     retry.contentEdgeInsets = UIEdgeInsetsMake(8.0, 16.0, 8.0, 16.0);
     retry.hidden = YES;
     [retry addTarget:self action:@selector(loadingRetryTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -2890,10 +2890,14 @@ static UIColor *MDRemainingColor(double remaining) {
 }
 
 - (UIButton *)settingsButton {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIImage *img = [UIImage systemImageNamed:@"gearshape"];
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.backgroundColor = MDAdaptiveColor(0xEAF2FF, 0x1B2C48);
+    b.layer.cornerRadius = 17.0;
+    b.layer.borderWidth = 0.8;
+    b.layer.borderColor = MDAdaptiveColor(0xADC9FF, 0x3D6FC0).CGColor;
+    UIImage *img = [UIImage systemImageNamed:@"gearshape.fill"];
     if (@available(iOS 13.0, *)) {
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:18.0 weight:UIImageSymbolWeightMedium];
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightSemibold];
         img = [img imageWithConfiguration:cfg];
     }
     [b setImage:img forState:UIControlStateNormal];
@@ -3297,7 +3301,7 @@ static UIColor *MDRemainingColor(double remaining) {
     CGFloat contentW = self.barItems.count > 0 ? MAX(0.0, cursor - spacing) : 0.0;
 
     CGFloat btnW = 34.0;
-    CGFloat btnH = 42.0;
+    CGFloat btnH = 34.0;
     CGFloat btnGap = 2.0;
     CGFloat rightPad = 10.0;
     NSUInteger navCount = self.barNavButtons.count;
