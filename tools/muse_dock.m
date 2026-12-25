@@ -30,6 +30,12 @@ static UIColor *MDColorHex(uint32_t hex, CGFloat alpha) {
                            alpha:alpha];
 }
 
+static UIColor *MDAdaptiveColor(uint32_t lightHex, uint32_t darkHex) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        return MDColorHex(tc.userInterfaceStyle == UIUserInterfaceStyleDark ? darkHex : lightHex, 1.0);
+    }];
+}
+
 #define MD_BG            0x0D0E11
 #define MD_DRAWER_BG     0x121419
 #define MD_CARD_BG       0x1D1F24
@@ -2585,6 +2591,8 @@ static void MDScheduleInitialURL(void);
 @property (nonatomic, strong) UIVisualEffectView *barEffect;
 @property (nonatomic, strong) UIScrollView *barScrollView;
 @property (nonatomic, strong) NSArray<UIView *> *barItems;
+@property (nonatomic, strong) NSArray<UIButton *> *barNavButtons;
+@property (nonatomic, strong) UIView *barSeparator;
 @property (nonatomic, strong) UIView *loadingOverlay;
 @property (nonatomic, strong) UIActivityIndicatorView *loadingSpinner;
 @property (nonatomic, strong) UILabel *loadingTitleLabel;
@@ -2611,14 +2619,24 @@ static void MDScheduleInitialURL(void);
     self.view.backgroundColor = [UIColor clearColor];
     self.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 
-    UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+    UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial];
     self.barEffect = [[UIVisualEffectView alloc] initWithEffect:blur];
-    self.barEffect.layer.cornerRadius = 30.0;
+    self.barEffect.layer.cornerRadius = 0.0;
     self.barEffect.layer.masksToBounds = YES;
-    self.barEffect.layer.borderWidth = 0.6;
-    self.barEffect.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.16].CGColor;
-    self.barEffect.contentView.backgroundColor = [UIColor colorWithWhite:0.03 alpha:0.35];
+    self.barEffect.layer.borderWidth = 0.0;
+    self.barEffect.contentView.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithWhite:0.05 alpha:0.78];
+        }
+        return [UIColor colorWithWhite:1.0 alpha:0.84];
+    }];
     [self.view addSubview:self.barEffect];
+
+    self.barSeparator = [[UIView alloc] initWithFrame:CGRectZero];
+    self.barSeparator.backgroundColor = MDAdaptiveColor(0x000000, 0xFFFFFF);
+    self.barSeparator.alpha = 0.10;
+    self.barSeparator.userInteractionEnabled = NO;
+    [self.barEffect.contentView addSubview:self.barSeparator];
 
     self.barScrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.barScrollView.backgroundColor = [UIColor clearColor];
@@ -2627,6 +2645,7 @@ static void MDScheduleInitialURL(void);
     self.barScrollView.alwaysBounceHorizontal = NO;
     self.barScrollView.alwaysBounceVertical = NO;
     [self.barEffect.contentView addSubview:self.barScrollView];
+    [self setupNavButtons];
 
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:self selector:@selector(barNeedsRefresh) name:MDStoreDidChangeNotification object:nil];
@@ -2833,16 +2852,46 @@ static void MDScheduleInitialURL(void);
         [self.barScrollView addSubview:item];
         [items addObject:item];
     }
-    if (store.canAddSlot) {
-        UIView *plus = [self plusItem];
-        [self.barScrollView addSubview:plus];
-        [items addObject:plus];
-    }
-    UIView *settings = [self settingsItem];
-    [self.barScrollView addSubview:settings];
-    [items addObject:settings];
     self.barItems = items;
     [self.view setNeedsLayout];
+}
+
+- (UIButton *)navButtonWithIcon:(NSString *)iconName label:(NSString *)label action:(SEL)action {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImage *img = [UIImage systemImageNamed:iconName];
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:20.0
+                                                                                        weight:UIImageSymbolWeightSemibold];
+        img = [img imageWithConfiguration:cfg];
+    }
+    [b setImage:img forState:UIControlStateNormal];
+    b.tintColor = MDAdaptiveColor(0x007AFF, 0x4DA3FF);
+    b.accessibilityLabel = label;
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)setupNavButtons {
+    UIButton *back = [self navButtonWithIcon:@"chevron.left" label:@"后退" action:@selector(navBackTapped)];
+    UIButton *forward = [self navButtonWithIcon:@"chevron.right" label:@"前进" action:@selector(navForwardTapped)];
+    UIButton *reload = [self navButtonWithIcon:@"arrow.clockwise" label:@"刷新" action:@selector(navReloadTapped)];
+    UIButton *settings = [self navButtonWithIcon:@"gearshape" label:@"设置" action:@selector(openSettingsTapped)];
+    self.barNavButtons = @[back, forward, reload, settings];
+    for (UIButton *b in self.barNavButtons) {
+        [self.barEffect.contentView addSubview:b];
+    }
+}
+
+- (void)navBackTapped {
+    MDQueueNavigationCommand(@"back");
+}
+
+- (void)navForwardTapped {
+    MDQueueNavigationCommand(@"forward");
+}
+
+- (void)navReloadTapped {
+    MDQueueNavigationCommand(@"reload");
 }
 
 - (UIView *)barItemForSlot:(NSInteger)slot {
@@ -2851,8 +2900,14 @@ static void MDScheduleInitialURL(void);
     NSString *name = [store nameForSlot:slot];
     UIColor *accent = MDColorFromHexString([store accentHexForSlot:slot], 1.0);
 
+    BOOL hasUsage = NO;
+    double percent = MDUsagePercentForSlot(slot, &hasUsage);
+    BOOL hasOnline = NO;
+    BOOL online = MDUsageOnlineForSlot(slot, &hasOnline);
+
+    CGFloat itemHeight = 46.0;
     UIButton *item = [UIButton buttonWithType:UIButtonTypeCustom];
-    item.frame = CGRectMake(0, 0, 56.0, 66.0);
+    item.frame = CGRectMake(0, 0, 44.0, itemHeight);
     item.tag = slot;
     item.backgroundColor = [UIColor clearColor];
     item.accessibilityLabel = [NSString stringWithFormat:@"账号 %@", name];
@@ -2861,130 +2916,131 @@ static void MDScheduleInitialURL(void);
     longPress.minimumPressDuration = 0.45;
     [item addGestureRecognizer:longPress];
 
-    BOOL hasUsage = NO;
-    double percent = MDUsagePercentForSlot(slot, &hasUsage);
-    BOOL hasOnline = NO;
-    BOOL online = MDUsageOnlineForSlot(slot, &hasOnline);
+    UIColor *barBackground = MDAdaptiveColor(0xFFFFFF, 0x0D0E11);
+    UIColor *onlineColor = online ? MDColorHex(MD_GREEN, 1.0) : MDAdaptiveColor(0x9AA0A8, 0x4A4F57);
 
-    CAShapeLayer *track = [CAShapeLayer layer];
-    track.frame = item.bounds;
-    UIBezierPath *ringPath = [UIBezierPath bezierPathWithArcCenter:CGPointMake(28.0, 25.0)
-                                                            radius:21.0
-                                                        startAngle:-M_PI_2
-                                                          endAngle:3.0 * M_PI_2
-                                                         clockwise:YES];
-    track.path = ringPath.CGPath;
-    track.fillColor = [UIColor clearColor].CGColor;
-    track.strokeColor = [UIColor colorWithWhite:1 alpha:0.16].CGColor;
-    track.lineWidth = 2.5;
-    track.lineCap = kCALineCapRound;
-    [item.layer addSublayer:track];
+    UIView *circle = nil;
+    CGFloat avatarSide = 34.0;
+    CGFloat avatarX = active ? 10.0 : (44.0 - avatarSide) / 2.0;
+    CGFloat avatarY = (itemHeight - avatarSide) / 2.0;
 
-    CAShapeLayer *progress = [CAShapeLayer layer];
-    progress.frame = item.bounds;
-    progress.path = ringPath.CGPath;
-    progress.fillColor = [UIColor clearColor].CGColor;
-    progress.lineWidth = 3.0;
-    progress.lineCap = kCALineCapRound;
-    UIColor *progressColor = (hasUsage && percent >= 90.0) ? MDColorHex(0xFF453A, 1.0) : accent;
-    progress.strokeColor = progressColor.CGColor;
-    if (hasUsage) {
-        progress.strokeEnd = MIN(1.0, MAX(0.0, percent / 100.0));
-    } else {
-        progress.strokeEnd = active ? 1.0 : 0.0;
+    if (active) {
+        UIFont *nameFont = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        UIFont *usageFont = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+        NSString *usageText = nil;
+        UIColor *usageColor = MDAdaptiveColor(0x8A8F98, 0x8A9099);
+        if (hasUsage) {
+            double remaining = MAX(0.0, MIN(100.0, 100.0 - percent));
+            NSString *pctText;
+            if (fabs(remaining - round(remaining)) < 0.05) {
+                pctText = [NSString stringWithFormat:@"%.0f%%", remaining];
+            } else {
+                pctText = [NSString stringWithFormat:@"%.1f%%", remaining];
+            }
+            usageText = [NSString stringWithFormat:@"剩 %@", pctText];
+            if (remaining <= 20.0) {
+                usageColor = MDAdaptiveColor(0xB45309, 0xFFB020);
+            }
+        }
+        CGFloat nameW = ceil([name sizeWithAttributes:@{NSFontAttributeName: nameFont}].width);
+        CGFloat usageW = usageText.length ? ceil([usageText sizeWithAttributes:@{NSFontAttributeName: usageFont}].width) : 0.0;
+        CGFloat textW = MIN(MAX(MAX(nameW, usageW), 26.0), 96.0);
+        CGFloat itemWidth = avatarX + avatarSide + 9.0 + textW + 12.0;
+        item.frame = CGRectMake(0, 0, itemWidth, itemHeight);
+
+        UIColor *pillColor = MDAdaptiveColor(0xE6EEFC, 0x1B2740);
+        item.backgroundColor = pillColor;
+        item.layer.cornerRadius = itemHeight / 2.0;
+        item.layer.masksToBounds = YES;
+
+        circle = [[UIView alloc] initWithFrame:CGRectMake(avatarX, avatarY, avatarSide, avatarSide)];
+        circle.userInteractionEnabled = NO;
+        circle.layer.cornerRadius = avatarSide / 2.0;
+        circle.layer.masksToBounds = YES;
+        circle.backgroundColor = [accent colorWithAlphaComponent:0.92];
+        [item addSubview:circle];
+
+        UIImageView *imageView = [[UIImageView alloc] initWithFrame:circle.bounds];
+        imageView.contentMode = UIViewContentModeScaleAspectFill;
+        imageView.layer.cornerRadius = avatarSide / 2.0;
+        imageView.layer.masksToBounds = YES;
+        [circle addSubview:imageView];
+
+        UILabel *initial = [[UILabel alloc] initWithFrame:circle.bounds];
+        initial.textAlignment = NSTextAlignmentCenter;
+        initial.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+        initial.textColor = [UIColor whiteColor];
+        [circle addSubview:initial];
+        MDApplyAvatarToViews(circle, imageView, initial, slot);
+        circle.backgroundColor = [accent colorWithAlphaComponent:0.92];
+
+        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(CGRectGetMaxX(circle.frame) - 9.0, CGRectGetMaxY(circle.frame) - 9.0, 9.0, 9.0)];
+        dot.userInteractionEnabled = NO;
+        dot.layer.cornerRadius = 4.5;
+        dot.layer.borderWidth = 1.5;
+        dot.layer.borderColor = pillColor.CGColor;
+        dot.backgroundColor = onlineColor;
+        dot.hidden = !hasOnline;
+        [item addSubview:dot];
+
+        CGFloat textX = CGRectGetMaxX(circle.frame) + 9.0;
+        if (usageText.length > 0) {
+            UILabel *nameLabel = [[UILabel alloc] initWithFrame:CGRectMake(textX, 5.0, textW, 18.0)];
+            nameLabel.font = nameFont;
+            nameLabel.textColor = MDAdaptiveColor(0x111111, 0xE9EBEE);
+            nameLabel.text = name;
+            nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+            nameLabel.userInteractionEnabled = NO;
+            [item addSubview:nameLabel];
+
+            UILabel *usageLabel = [[UILabel alloc] initWithFrame:CGRectMake(textX, 24.0, textW, 15.0)];
+            usageLabel.font = usageFont;
+            usageLabel.textColor = usageColor;
+            usageLabel.text = usageText;
+            usageLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+            usageLabel.userInteractionEnabled = NO;
+            [item addSubview:usageLabel];
+        } else {
+            UILabel *nameLabel = [[UILabel alloc] initWithFrame:CGRectMake(textX, 0, textW, itemHeight)];
+            nameLabel.font = nameFont;
+            nameLabel.textColor = MDAdaptiveColor(0x111111, 0xE9EBEE);
+            nameLabel.text = name;
+            nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+            nameLabel.userInteractionEnabled = NO;
+            [item addSubview:nameLabel];
+        }
+        return item;
     }
-    [item.layer addSublayer:progress];
 
-    UIView *circle = [[UIView alloc] initWithFrame:CGRectMake(11.0, 8.0, 34.0, 34.0)];
+    circle = [[UIView alloc] initWithFrame:CGRectMake(avatarX, avatarY, avatarSide, avatarSide)];
     circle.userInteractionEnabled = NO;
-    circle.layer.cornerRadius = 17.0;
+    circle.layer.cornerRadius = avatarSide / 2.0;
     circle.layer.masksToBounds = YES;
-    circle.backgroundColor = [accent colorWithAlphaComponent:active ? 0.92 : 0.38];
+    circle.backgroundColor = [accent colorWithAlphaComponent:0.42];
     [item addSubview:circle];
 
     UIImageView *imageView = [[UIImageView alloc] initWithFrame:circle.bounds];
     imageView.contentMode = UIViewContentModeScaleAspectFill;
-    imageView.layer.cornerRadius = 17.0;
+    imageView.layer.cornerRadius = avatarSide / 2.0;
     imageView.layer.masksToBounds = YES;
     [circle addSubview:imageView];
 
     UILabel *initial = [[UILabel alloc] initWithFrame:circle.bounds];
     initial.textAlignment = NSTextAlignmentCenter;
-    initial.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
+    initial.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
     initial.textColor = [UIColor whiteColor];
     [circle addSubview:initial];
     MDApplyAvatarToViews(circle, imageView, initial, slot);
-    circle.backgroundColor = [accent colorWithAlphaComponent:active ? 0.92 : 0.38];
+    circle.backgroundColor = [accent colorWithAlphaComponent:0.42];
 
-    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(36.0, 32.0, 9.0, 9.0)];
+    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(CGRectGetMaxX(circle.frame) - 9.0, CGRectGetMaxY(circle.frame) - 9.0, 9.0, 9.0)];
     dot.userInteractionEnabled = NO;
     dot.layer.cornerRadius = 4.5;
     dot.layer.borderWidth = 1.5;
-    dot.layer.borderColor = MDColorHex(0x0B0D12, 1.0).CGColor;
-    dot.backgroundColor = online ? MDColorHex(MD_GREEN, 1.0) : MDColorHex(0x4A4F57, 1.0);
+    dot.layer.borderColor = barBackground.CGColor;
+    dot.backgroundColor = onlineColor;
     dot.hidden = !hasOnline;
     [item addSubview:dot];
-
-    UILabel *nameLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 51.0, 56.0, 13.0)];
-    nameLabel.textAlignment = NSTextAlignmentCenter;
-    nameLabel.font = [UIFont systemFontOfSize:10 weight:active ? UIFontWeightSemibold : UIFontWeightMedium];
-    nameLabel.textColor = active ? MDColorHex(MD_TEXT_PRIMARY, 1.0) : MDColorHex(MD_TEXT_MUTED, 1.0);
-    nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    nameLabel.text = name;
-    nameLabel.userInteractionEnabled = NO;
-    [item addSubview:nameLabel];
-
-    return item;
-}
-
-- (UIButton *)circleActionItemWithTitle:(NSString *)title icon:(NSString *)iconName {
-    UIButton *item = [UIButton buttonWithType:UIButtonTypeCustom];
-    item.frame = CGRectMake(0, 0, 56.0, 66.0);
-    item.backgroundColor = [UIColor clearColor];
-    item.accessibilityLabel = title;
-
-    UIView *circle = [[UIView alloc] initWithFrame:CGRectMake(11.0, 8.0, 34.0, 34.0)];
-    circle.userInteractionEnabled = NO;
-    circle.layer.cornerRadius = 17.0;
-    circle.backgroundColor = MDColorHex(MD_TILE_BG, 1.0);
-    circle.layer.borderWidth = 0.8;
-    circle.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.22].CGColor;
-    [item addSubview:circle];
-
-    if (iconName.length > 0) {
-        UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(8.0, 8.0, 18.0, 18.0)];
-        icon.image = [UIImage systemImageNamed:iconName] ?: [UIImage systemImageNamed:@"gear"];
-        icon.contentMode = UIViewContentModeScaleAspectFit;
-        icon.tintColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
-        [circle addSubview:icon];
-    } else {
-        UILabel *plus = [[UILabel alloc] initWithFrame:circle.bounds];
-        plus.text = @"+";
-        plus.textAlignment = NSTextAlignmentCenter;
-        plus.font = [UIFont systemFontOfSize:23 weight:UIFontWeightMedium];
-        plus.textColor = MDColorHex(MD_TEXT_PRIMARY, 1.0);
-        [circle addSubview:plus];
-    }
-
-    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0, 51.0, 56.0, 13.0)];
-    label.textAlignment = NSTextAlignmentCenter;
-    label.font = [UIFont systemFontOfSize:10 weight:UIFontWeightMedium];
-    label.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
-    label.text = title;
-    label.userInteractionEnabled = NO;
-    [item addSubview:label];
-    return item;
-}
-
-- (UIView *)plusItem {
-    UIButton *item = [self circleActionItemWithTitle:@"新增" icon:nil];
-    [item addTarget:self action:@selector(addAccountTapped) forControlEvents:UIControlEventTouchUpInside];
-    return item;
-}
-
-- (UIView *)settingsItem {
-    UIButton *item = [self circleActionItemWithTitle:@"设置" icon:@"gearshape.fill"];
-    [item addTarget:self action:@selector(openSettingsTapped) forControlEvents:UIControlEventTouchUpInside];
     return item;
 }
 
@@ -3002,25 +3058,40 @@ static void MDScheduleInitialURL(void);
     if (@available(iOS 11.0, *)) {
         safe = self.view.safeAreaInsets;
     }
-    CGFloat spacing = 6.0;
-    CGFloat totalWidth = 0.0;
-    for (UIView *item in self.barItems) {
-        totalWidth += 56.0;
+    CGFloat barContentHeight = 52.0;
+    CGFloat barHeight = safe.top + barContentHeight;
+    self.barEffect.frame = CGRectMake(0, 0, bounds.size.width, barHeight);
+
+    CGFloat buttonW = 40.0;
+    CGFloat buttonH = 44.0;
+    CGFloat buttonGap = 2.0;
+    CGFloat rightPad = 8.0;
+    NSUInteger navCount = self.barNavButtons.count;
+    CGFloat navWidth = navCount * buttonW + (navCount > 0 ? (navCount - 1) * buttonGap : 0.0);
+    CGFloat navX = bounds.size.width - rightPad - navWidth;
+    for (UIButton *b in self.barNavButtons) {
+        b.frame = CGRectMake(navX, safe.top + (barContentHeight - buttonH) / 2.0, buttonW, buttonH);
+        navX += buttonW + buttonGap;
     }
-    totalWidth += spacing * (CGFloat)(self.barItems.count - 1);
-    CGFloat barWidth = MIN(totalWidth + 20.0, bounds.size.width - 16.0);
-    CGFloat barHeight = 70.0;
-    self.barEffect.frame = CGRectMake((bounds.size.width - barWidth) / 2.0, safe.top + 6.0, barWidth, barHeight);
-    self.barScrollView.frame = self.barEffect.bounds;
-    self.barScrollView.contentSize = CGSizeMake(totalWidth, barHeight);
-    CGFloat insetX = MAX(0.0, (barWidth - totalWidth) / 2.0);
-    self.barScrollView.contentInset = UIEdgeInsetsMake(0, insetX, 0, insetX);
-    self.barScrollView.scrollEnabled = (totalWidth > barWidth - 20.0);
+
+    CGFloat scrollX = 12.0;
+    CGFloat scrollRight = bounds.size.width - rightPad - navWidth - 6.0;
+    CGFloat scrollW = MAX(0.0, scrollRight - scrollX);
+    self.barScrollView.frame = CGRectMake(scrollX, safe.top, scrollW, barContentHeight);
+
+    CGFloat spacing = 8.0;
     CGFloat cursor = 0.0;
     for (UIView *item in self.barItems) {
-        item.frame = CGRectMake(cursor, 2.0, 56.0, 66.0);
-        cursor += 56.0 + spacing;
+        CGFloat w = item.frame.size.width;
+        CGFloat h = item.frame.size.height;
+        item.frame = CGRectMake(cursor, round((barContentHeight - h) / 2.0), w, h);
+        cursor += w + spacing;
     }
+    CGFloat contentW = self.barItems.count > 0 ? MAX(0.0, cursor - spacing) : 0.0;
+    self.barScrollView.contentSize = CGSizeMake(contentW, barContentHeight);
+    self.barScrollView.contentInset = UIEdgeInsetsZero;
+    self.barScrollView.scrollEnabled = (contentW > scrollW);
+    self.barSeparator.frame = CGRectMake(0, barHeight - 0.5, bounds.size.width, 0.5);
 }
 
 - (void)accountItemTapped:(UIButton *)sender {
