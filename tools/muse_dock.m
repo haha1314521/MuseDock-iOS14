@@ -4,6 +4,7 @@
 #import <unistd.h>
 #import <math.h>
 #import <dlfcn.h>
+#import <objc/runtime.h>
 #import <spawn.h>
 #import <stdlib.h>
 #import <crt_externs.h>
@@ -3556,7 +3557,10 @@ static void MDScheduleInitialURL(void) {
         MDTryTriggerMuseTab(0, 0);
     });
 }
+static void MDInstallRelaunchURLBridge(void);
+
 static void MDInstallOverlay(void) {
+    MDInstallRelaunchURLBridge();
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             MDInstallOverlay();
@@ -3594,10 +3598,147 @@ static void MDInstallOverlay(void) {
     MDInstallFullscreenChromeHider();
 }
 
+// MARK: - TrollSlice / single-dylib relaunch bridge
+// musedock://relaunch?bundle=<bundleid>：其它 App 的单 dylib 插件（沙盒无法
+// 执行容器内助手/自派生）可先切到 MuseDock，本 App 活跃后等待旧进程退出并
+// 用 SpringBoard/LSApplicationWorkspace 重新拉起目标 App。
+static BOOL MDLaunchSelfViaWorkspaceForBundle(NSString *bundleID);
+
+static void MDLaunchOtherBundle(NSString *bundleID) {
+    if (bundleID.length == 0) return;
+    MDLogRelaunch([NSString stringWithFormat:@"bridge: launch target %@", bundleID]);
+    for (int attempt = 0; attempt < 8; attempt++) {
+        void *sbs = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
+        int rc = -999;
+        typedef int (*MDLaunchFn)(CFStringRef, Boolean);
+        MDLaunchFn launch = sbs ? (MDLaunchFn)dlsym(sbs, "SBSLaunchApplicationWithIdentifier") : NULL;
+        if (launch) {
+            rc = launch((__bridge CFStringRef)bundleID, false);
+        }
+        MDLogRelaunch([NSString stringWithFormat:@"bridge: attempt=%d sbs rc=%d errno=%d", attempt, rc, errno]);
+        usleep(450000);
+        pid_t pid = 0;
+        if (sbs) {
+            typedef pid_t (*MDPidFn)(CFStringRef);
+            MDPidFn pidFn = (MDPidFn)dlsym(sbs, "SBSProcessIDForDisplayIdentifier");
+            if (pidFn) pid = pidFn((__bridge CFStringRef)bundleID);
+        }
+        if (pid > 0) {
+            MDLogRelaunch([NSString stringWithFormat:@"bridge: launched via SBS pid=%d", pid]);
+            return;
+        }
+        MDLaunchSelfViaWorkspaceForBundle(bundleID);
+        usleep(550000);
+        pid = 0;
+        if (sbs) {
+            typedef pid_t (*MDPidFn)(CFStringRef);
+            MDPidFn pidFn = (MDPidFn)dlsym(sbs, "SBSProcessIDForDisplayIdentifier");
+            if (pidFn) pid = pidFn((__bridge CFStringRef)bundleID);
+        }
+        if (pid > 0) {
+            MDLogRelaunch([NSString stringWithFormat:@"bridge: launched via workspace pid=%d", pid]);
+            return;
+        }
+        usleep(300000);
+    }
+    MDLogRelaunch(@"bridge: launch target failed after retries");
+}
+
+static BOOL MDLaunchSelfViaWorkspaceForBundle(NSString *bundleID) {
+    if (bundleID.length == 0) return NO;
+    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    if (!workspaceClass) {
+        dlopen("/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_NOW);
+        workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    }
+    if (!workspaceClass) {
+        dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_NOW);
+        workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    }
+    id workspace = nil;
+    if (workspaceClass && [workspaceClass respondsToSelector:@selector(defaultWorkspace)]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+        workspace = [(id)workspaceClass performSelector:@selector(defaultWorkspace)];
+#pragma clang diagnostic pop
+    }
+    SEL sel = NSSelectorFromString(@"openApplicationWithBundleID:");
+    if (workspace && [workspace respondsToSelector:sel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+        [workspace performSelector:sel withObject:bundleID];
+#pragma clang diagnostic pop
+        return YES;
+    }
+    return NO;
+}
+
+static void MDHandleRelaunchURLContexts(NSSet *contexts) {
+    for (UIOpenURLContext *ctx in contexts) {
+        NSURL *url = ctx.URL;
+        if (![url.scheme.lowercaseString isEqualToString:@"musedock"]) continue;
+        NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+        NSString *host = components.host.lowercaseString ?: @"";
+        NSString *path = components.path ?: @"";
+        if (!([host isEqualToString:@"relaunch"] || [path isEqualToString:@"/relaunch"])) continue;
+        NSString *bundle = nil;
+        for (NSURLQueryItem *item in components.queryItems) {
+            if ([item.name isEqualToString:@"bundle"]) {
+                bundle = item.value;
+                break;
+            }
+        }
+        if (bundle.length == 0) continue;
+        if ([bundle isEqualToString:[NSBundle mainBundle].bundleIdentifier]) continue;
+        MDLogRelaunch([NSString stringWithFormat:@"bridge: got relaunch url bundle=%@", bundle]);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.95 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            MDLaunchOtherBundle(bundle);
+        });
+    }
+}
+
+static void (*gMDBridgeOrigOpenURLContexts)(id, SEL, UIScene *, NSSet *) = NULL;
+static void MDBridgeOpenURLContexts(id self, SEL _cmd, UIScene *scene, NSSet *contexts) {
+    if (gMDBridgeOrigOpenURLContexts) {
+        gMDBridgeOrigOpenURLContexts(self, _cmd, scene, contexts);
+    }
+    MDHandleRelaunchURLContexts(contexts);
+}
+
+static void (*gMDBridgeOrigWillConnect)(id, SEL, UIScene *, UISceneSession *, UISceneConnectionOptions *) = NULL;
+static void MDBridgeWillConnect(id self, SEL _cmd, UIScene *scene, UISceneSession *session, UISceneConnectionOptions *options) {
+    if (gMDBridgeOrigWillConnect) {
+        gMDBridgeOrigWillConnect(self, _cmd, scene, session, options);
+    }
+    MDHandleRelaunchURLContexts(options.URLContexts);
+}
+
+static void MDInstallRelaunchURLBridge(void) {
+    static BOOL installed = NO;
+    if (installed) return;
+    Class cls = NSClassFromString(@"Reynard.SceneDelegate");
+    if (!cls) {
+        MDLogRelaunch(@"bridge: SceneDelegate class not found yet");
+        return;
+    }
+    Method openURL = class_getInstanceMethod(cls, NSSelectorFromString(@"scene:openURLContexts:"));
+    if (openURL) {
+        gMDBridgeOrigOpenURLContexts = (void *)method_getImplementation(openURL);
+        method_setImplementation(openURL, (IMP)MDBridgeOpenURLContexts);
+    }
+    Method willConnect = class_getInstanceMethod(cls, NSSelectorFromString(@"scene:willConnectToSession:options:"));
+    if (willConnect) {
+        gMDBridgeOrigWillConnect = (void *)method_getImplementation(willConnect);
+        method_setImplementation(willConnect, (IMP)MDBridgeWillConnect);
+    }
+    MDLogRelaunch([NSString stringWithFormat:@"bridge: swizzled openURL=%p willConnect=%p", openURL, willConnect]);
+    if (openURL || willConnect) installed = YES;
+}
 __attribute__((constructor))
 static void MDInit(void) {
     @autoreleasepool {
         gMDProcessStartTime = CFAbsoluteTimeGetCurrent();
+        MDInstallRelaunchURLBridge();
         if (getenv("MUSEDOCK_RELAUNCHER") != NULL) {
             MDRelaunchHelperRun();
         }
