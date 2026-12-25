@@ -2597,6 +2597,7 @@ static void MDScheduleInitialURL(void);
 @property (nonatomic, strong) UIButton *floatingBall;
 @property (nonatomic, strong) UIControl *dismissCatcher;
 @property (nonatomic, assign) BOOL barExpanded;
+@property (nonatomic, assign) CGPoint ballPanStartCenter;
 @property (nonatomic, strong) UIView *loadingOverlay;
 @property (nonatomic, strong) UIActivityIndicatorView *loadingSpinner;
 @property (nonatomic, strong) UILabel *loadingTitleLabel;
@@ -2656,6 +2657,10 @@ static void MDScheduleInitialURL(void);
     self.floatingBall.layer.shadowOffset = CGSizeMake(0, 1.5);
     self.floatingBall.layer.masksToBounds = NO;
     [self.floatingBall addTarget:self action:@selector(toggleBarExpanded) forControlEvents:UIControlEventTouchUpInside];
+    UIPanGestureRecognizer *ballPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(ballPanned:)];
+    ballPan.minimumNumberOfTouches = 1;
+    ballPan.maximumNumberOfTouches = 1;
+    [self.floatingBall addGestureRecognizer:ballPan];
     [self.barEffect addSubview:self.floatingBall];
     [self setupNavButtons];
 
@@ -3224,6 +3229,38 @@ static UIColor *MDRemainingColor(double remaining) {
     [self layoutBar];
 }
 
+- (CGPoint)clampedBallCenter:(CGPoint)center bounds:(CGRect)bounds safe:(UIEdgeInsets)safe side:(CGFloat)side {
+    CGFloat half = side / 2.0;
+    CGFloat minX = 6.0 + half;
+    CGFloat maxX = bounds.size.width - 6.0 - half;
+    CGFloat minY = safe.top + 4.0 + half;
+    CGFloat maxY = bounds.size.height - safe.bottom - 6.0 - half;
+    if (maxX < minX) maxX = minX;
+    if (maxY < minY) maxY = minY;
+    center.x = MAX(minX, MIN(maxX, center.x));
+    center.y = MAX(minY, MIN(maxY, center.y));
+    return center;
+}
+
+- (void)ballPanned:(UIPanGestureRecognizer *)gr {
+    if (gr.state == UIGestureRecognizerStateBegan) {
+        self.ballPanStartCenter = self.floatingBall.center;
+        self.floatingBall.transform = CGAffineTransformMakeScale(0.94, 0.94);
+    } else if (gr.state == UIGestureRecognizerStateChanged) {
+        CGPoint t = [gr translationInView:self.view];
+        CGPoint c = CGPointMake(self.ballPanStartCenter.x + t.x, self.ballPanStartCenter.y + t.y);
+        c = [self clampedBallCenter:c bounds:self.view.bounds safe:self.view.safeAreaInsets side:36.0];
+        self.floatingBall.center = c;
+    } else if (gr.state == UIGestureRecognizerStateEnded || gr.state == UIGestureRecognizerStateCancelled) {
+        self.floatingBall.transform = CGAffineTransformIdentity;
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        [ud setDouble:self.floatingBall.center.x forKey:@"musedock.ballCenterX"];
+        [ud setDouble:self.floatingBall.center.y forKey:@"musedock.ballCenterY"];
+        [ud synchronize];
+        MDLogRelaunch([NSString stringWithFormat:@"ball moved to (%.1f, %.1f)", self.floatingBall.center.x, self.floatingBall.center.y]);
+    }
+}
+
 - (void)layoutBar {
     if (!self.barEffect || self.barItems.count == 0) {
         return;
@@ -3236,7 +3273,15 @@ static UIColor *MDRemainingColor(double remaining) {
     self.barEffect.frame = bounds;
 
     CGFloat ballSide = 36.0;
-    self.floatingBall.frame = CGRectMake(10.0, safe.top + 4.0, ballSide, ballSide);
+    NSUserDefaults *ballDefaults = [NSUserDefaults standardUserDefaults];
+    CGPoint ballCenter = CGPointMake(10.0 + ballSide / 2.0, safe.top + 4.0 + ballSide / 2.0);
+    if ([ballDefaults objectForKey:@"musedock.ballCenterX"] != nil &&
+        [ballDefaults objectForKey:@"musedock.ballCenterY"] != nil) {
+        ballCenter = CGPointMake([ballDefaults doubleForKey:@"musedock.ballCenterX"],
+                                 [ballDefaults doubleForKey:@"musedock.ballCenterY"]);
+    }
+    ballCenter = [self clampedBallCenter:ballCenter bounds:bounds safe:safe side:ballSide];
+    self.floatingBall.frame = CGRectMake(ballCenter.x - ballSide / 2.0, ballCenter.y - ballSide / 2.0, ballSide, ballSide);
 
     CGFloat contentH = 42.0;
     CGFloat clusterH = 50.0;
