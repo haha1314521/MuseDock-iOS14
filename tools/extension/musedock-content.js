@@ -105,106 +105,12 @@
     return null;
   }
 
-  // Page scripts may run in a separate JS compartment from the content
-  // script, so window.fetch overrides made here only take effect if applied
-  // to wrappedJSObject. Install the hanging hooks there before page scripts
-  // issue their initial data requests.
-  var PAGE = window;
-  try { if (window.wrappedJSObject) PAGE = window.wrappedJSObject; } catch (e) {}
-  var rawFetch = window.fetch;
-
-  function installPageFetch() {
-    var origFetch = null;
-    try { origFetch = PAGE.fetch; } catch (e) {}
-    if (typeof origFetch !== 'function') return;
-    try { if (PAGE.__museDockFetchWrapped) return; } catch (e) {}
-
-    function wrappedFetch() {
-      var args = arguments;
-      var input = args[0], init = args[1] || {};
-      var reqUrl = (input && input.url) ? input.url : input;
-      var method = String(init.method || (input && input.method) || 'GET').toUpperCase();
-      var action = null;
-      try {
-        action = headerVal(init.headers, 'next-action') ||
-                 headerVal(input && input.headers, 'next-action');
-      } catch (e) {}
-      var bodyPromise;
-      try {
-        if (init.body != null) {
-          bodyPromise = Promise.resolve(typeof init.body === 'string' ? init.body : null);
-        } else if (input && typeof input.clone === 'function') {
-          bodyPromise = Promise.resolve(input.clone().text()).catch(function () { return null; });
-        } else {
-          bodyPromise = Promise.resolve(null);
-        }
-      } catch (e) { bodyPromise = Promise.resolve(null); }
-
-      var inspect = false, u0 = null;
-      try {
-        u0 = new URL(String(reqUrl), location.href);
-        var pname = u0.pathname || '';
-        var skipStatic = /^\/_next\/static\//i.test(pname) ||
-          /\.(?:js|css|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|map)(?:$|\?)/i.test(pname);
-        inspect = u0.origin === location.origin && !skipStatic;
-      } catch (e) {}
-
-      var p = origFetch.apply(PAGE, args);
-      if (!inspect) return p;
-      try {
-        p.then(function (resp) {
-          try {
-            var ct = '';
-            try {
-              ct = (resp && resp.headers && resp.headers.get && resp.headers.get('content-type')) || '';
-            } catch (e) {}
-            if (ct && !/json|text|javascript|xml|x-component|plain/i.test(ct)) return;
-            var clen = 0;
-            try {
-              clen = parseInt((resp.headers && resp.headers.get && resp.headers.get('content-length')) || '0', 10) || 0;
-            } catch (e) {}
-            if (clen > 800000) return;
-            var clone = resp.clone();
-            clone.text().then(function (t) {
-              if (!t || t.length >= 1000000) return;
-              var pv = parsePercentUsed(t);
-              if (pv !== null) {
-                send(pv);
-              } else {
-                scanText(t);
-              }
-              try {
-                if (method === 'POST' && u0 && u0.origin === location.origin &&
-                    u0.pathname === '/' && action && t.indexOf('percentUsed') >= 0) {
-                  bodyPromise.then(function (b) {
-                    if (b != null) {
-                      try {
-                        localStorage.setItem('__museUsageAction', action);
-                        localStorage.setItem('__museUsageBody', b);
-                      } catch (e) {}
-                    }
-                  });
-                }
-              } catch (e) {}
-            }).catch(function () {});
-          } catch (e) {}
-        }).catch(function () {});
-      } catch (e) {}
-      return p;
-    }
-
-    try {
-      if (typeof exportFunction === 'function') {
-        PAGE.fetch = exportFunction(wrappedFetch, PAGE);
-      } else {
-        PAGE.fetch = wrappedFetch;
-      }
-      try { PAGE.__museDockFetchWrapped = true; } catch (e) {}
-    } catch (e) {}
-  }
-
-  installPageFetch();
-
+  // NOTE: never wrap the page's window.fetch from a content script.
+  // In Gecko, a fetch initiated from the content-script realm carries the
+  // extension principal (Origin/Sec-Fetch-Site are not same-origin), so
+  // Muse's auth POSTs (/api/auth/native/restart) came back 403 Forbidden and
+  // the login screen showed "身份验证不可用". Quota is scraped passively
+  // from the DOM and inline Next.js payloads instead.
   var lastRefresh = 0;
   window.__museRefreshUsage = function (force) {
     if (window.__musePaused) return;
@@ -221,28 +127,7 @@
     var now = Date.now();
     if (!force && now - lastRefresh < 15000) return;
     lastRefresh = now;
-    var action = null, body = null;
-    try {
-      action = localStorage.getItem('__museUsageAction');
-      body = localStorage.getItem('__museUsageBody');
-    } catch (e) {}
-    if (!action || body == null) { scanAll(); return; }
-    if (!rawFetch) return;
-    rawFetch('/', {
-      method: 'POST',
-      headers: { 'next-action': action, 'content-type': 'text/plain;charset=UTF-8' },
-      credentials: 'include',
-      body: body
-    }).then(function (r) { return r.text(); })
-      .then(function (t) {
-        var pv = parsePercentUsed(t);
-        if (pv !== null) { send(pv); return; }
-        try {
-          localStorage.removeItem('__museUsageAction');
-          localStorage.removeItem('__museUsageBody');
-        } catch (e) {}
-      })
-      .catch(function () {});
+    scanAll();
   };
 
   setInterval(function () { window.__museRefreshUsage(); }, 600000);
@@ -328,14 +213,15 @@
     if (!window.queueMicrotask) window.queueMicrotask = function(cb){ Promise.resolve().then(cb); };
     if (window.crypto && !crypto.randomUUID) crypto.randomUUID = function(){ return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(c){ var r=Math.random()*16|0; var v=c==='x'?r:(r&0x3|0x8); return v.toString(16); }); };
   } catch(e){}
-  // 继续按钮灰色解除：仅在登录相关页面、且输入框已有内容时，
-  // 把「继续/Continue」按钮的 disabled 去掉并恢复可点样式。
+  // 继续按钮灰色解除：在 muse.ai 域名下登录表单（以及任意 auth/login 页）、
+  // 且输入框已有内容时，把「继续/Continue」按钮的 disabled 去掉并恢复可点样式。
   // 输入为空时不动，避免绕过正常校验。
   function fixContinue(){
     try {
       var path = location.pathname.toLowerCase();
       var host = location.hostname.toLowerCase();
-      if (!/login|signin|sign-in|auth/.test(path) && host.indexOf('auth.') !== 0) return;
+      var onMuse = /(^|\.)muse\.ai$/.test(host);
+      if (!onMuse && !/login|signin|sign-in|auth/.test(path) && host.indexOf('auth.') !== 0) return;
       var inputs = document.querySelectorAll('input[type=email],input[type=text],input[type=tel],input:not([type])');
       var hasValue = false;
       for (var i=0;i<inputs.length;i++){ if ((inputs[i].value||'').trim().length > 2) { hasValue = true; break; } }

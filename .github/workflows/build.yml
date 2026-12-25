@@ -74,7 +74,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.1.0
+          tag_name: v3.1.1
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -98,6 +98,7 @@ jobs:
             - v3.0.8 首次打开提速：启动等待 1.2s→0.15s、浏览器就绪轮询 0.4s→0.15s；慢网首开等待心跳 8s→20s 再重试（避免 8s 时重复开第二个标签拖慢）；加载层 0.15s 即显示；额度探针改 document_start 且在页面上下文挂 fetch，修复隔离世界拦不到 Muse 用量响应/脚本内嵌 percentUsed 导致额度不显示；节流页面 DOM MutationObserver 降低首开卡顿。
             - v3.0.9 App 图标换成 Muse 官方毛绒头像：官网 /images/landing/brand/hatch-avatar-134.webp 只有 134px，改从官网 /videos/avatars/hatch_connecting.mp4 320×320 首帧生成全套 AppIcon PNG（60@2x/@3x、76 iPad、29/40/20 等），Info.plist 去掉 CFBundleIconName 走 CFBundleIconFiles，不再用 Reynard 原蓝色 M 图标。
             - v3.1.0 精简安装包：裁剪 Gecko 非必要资源（非 en_US 断词词典、devtools、remote）、去掉未用 1024 图标；用 `xcrun strip -x -S` 去掉 XUL 非导出调试/本地符号再用 ldid 重签；IPA 改用 zip 最高压缩。预计体积从 ~107MB 降到 ~90MB（核心 XUL 引擎无法省，这是下限）。
+            - v3.1.1 修复账号2/未登录账号点「继续」报「身份验证不可用。请刷新页面并重试。」：v3.0.8 在 content script 里用 wrappedJSObject+exportFunction 改写页面 fetch，Gecko 下由扩展身份发起请求，Origin/Sec-Fetch-Site 不再是同源，Muse 的 /api/auth/native/restart 返回 403 Forbidden，页面把非 5xx 失败映射成该提示。现彻底移除页面 fetch 钩子（额度改回纯被动扫描 DOM/内嵌脚本）；同时把登录页「继续」按钮解锁逻辑从仅 /login 等路径扩展到 muse.ai 根路径登录表单，输入框有内容时去掉 disabled，避免出错后按钮灰掉点不了。
 
             安装：TrollStore 安装 Muse.ipa（可直接覆盖旧版 MuseDock 面板；旧的 Muse1~10 分身可以自行卸载）。
           files: |
