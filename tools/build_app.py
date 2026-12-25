@@ -33,6 +33,7 @@ RELAUNCH_HELPER_REL = APP + "/muse-relaunch-helper"
 READER_EXT_DIR = APP + "/Frameworks/GeckoView.framework/Frameworks/extensions/readerview"
 READER_MANIFEST = READER_EXT_DIR + "/manifest.json"
 HELPER_DIR_LOCAL = Path(__file__).resolve().parent / "extension"
+ICON_DIR_LOCAL = Path(__file__).resolve().parent / "icon"
 
 DEFAULT_BUNDLE_ID = "com.haha1314521.musedock"
 DEFAULT_DISPLAY = "Muse多账号"
@@ -44,9 +45,23 @@ def patch_main_plist(raw, bundle_id, display):
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
     data["CFBundleName"] = "Muse"
-    data["CFBundleShortVersionString"] = "3.0.8"
-    data["CFBundleVersion"] = "17"
+    data["CFBundleShortVersionString"] = "3.0.9"
+    data["CFBundleVersion"] = "18"
     data["NSPhotoLibraryUsageDescription"] = "选择账号头像需要访问相册。"
+    # Use the bundled PNG icon files (Muse plush avatar) instead of the old
+    # AppIcon entry inside Reynard's Assets.car.
+    for icons_key in ("CFBundleIcons", "CFBundleIcons~ipad"):
+        icons = data.get(icons_key)
+        if not isinstance(icons, dict):
+            continue
+        primary = icons.get("CFBundlePrimaryIcon")
+        if not isinstance(primary, dict):
+            continue
+        primary.pop("CFBundleIconName", None)
+        files = list(primary.get("CFBundleIconFiles") or [])
+        if "AppIcon60x60" not in files:
+            files.insert(0, "AppIcon60x60")
+        primary["CFBundleIconFiles"] = files
     url_types = data.get("CFBundleURLTypes") or []
     for item in url_types:
         if isinstance(item, dict):
@@ -69,8 +84,8 @@ def patch_extension_plist(raw, bundle_id, display):
     data = plistlib.loads(raw)
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
-    data["CFBundleShortVersionString"] = "3.0.8"
-    data["CFBundleVersion"] = "17"
+    data["CFBundleShortVersionString"] = "3.0.9"
+    data["CFBundleVersion"] = "18"
     return plistlib.dumps(data, fmt=fmt, sort_keys=False)
 
 
@@ -201,6 +216,15 @@ def main():
                 READER_MANIFEST: manifest_bytes,
             }
 
+            icon_new = {}
+            for icon_path in sorted(ICON_DIR_LOCAL.glob("AppIcon*.png")):
+                rel = APP + "/" + icon_path.name
+                data = icon_path.read_bytes()
+                if rel in names:
+                    modified[rel] = data
+                else:
+                    icon_new[rel] = data
+
             out_path = out_dir / args.output_name
             with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zout:
                 for info in zin.infolist():
@@ -230,6 +254,12 @@ def main():
                                              ("musedock-background.js", "musedock-background.js")):
                     data = (HELPER_DIR_LOCAL / local_name).read_bytes()
                     zi = zipfile.ZipInfo(READER_EXT_DIR + "/" + rel_name, date_time=(2026, 1, 1, 0, 0, 0))
+                    zi.compress_type = zipfile.ZIP_DEFLATED
+                    zi.create_system = 3
+                    zi.external_attr = 0o100644 << 16
+                    zout.writestr(zi, data)
+                for rel, data in sorted(icon_new.items()):
+                    zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
                     zi.compress_type = zipfile.ZIP_DEFLATED
                     zi.create_system = 3
                     zi.external_attr = 0o100644 << 16

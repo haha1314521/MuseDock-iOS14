@@ -73,7 +73,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.8
+          tag_name: v3.0.9
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -95,6 +95,7 @@ jobs:
             - v3.0.5 修复登录页输入框点不动/弹不出键盘：保持 Reynard 主窗口为 key window（悬浮栏窗口不再抢占），设置/编辑弹窗打开时临时用悬浮窗口键盘、关闭后自动切回主窗口。
             - v3.0.6 自动重开改用 App 包内独立的小助手可执行文件（muse-relaunch-helper，单独 ldid 签名），等主进程退出后优先用 SBSLaunchApplicationWithIdentifier、失败再用 LSApplicationWorkspace 拉起 App；不再只靠派生的同程序子进程。\n            - v3.0.7 修复网页点击/输入被顶部悬浮账号栏窗口吞掉（悬浮窗口本身现在把空白区域触摸透传给主浏览器，登录页手机号可以正常点开键盘输入）；自动重开改为主进程 _exit 立即退出、独立助手等旧进程真正消失后带 SpringBoard 拉起权限循环重试（SBS / LSApplicationWorkspace / musedock:// URL），并在设置页底部新增「自动重开日志」便于排查。
             - v3.0.8 首次打开提速：启动等待 1.2s→0.15s、浏览器就绪轮询 0.4s→0.15s；慢网首开等待心跳 8s→20s 再重试（避免 8s 时重复开第二个标签拖慢）；加载层 0.15s 即显示；额度探针改 document_start 且在页面上下文挂 fetch，修复隔离世界拦不到 Muse 用量响应/脚本内嵌 percentUsed 导致额度不显示；节流页面 DOM MutationObserver 降低首开卡顿。
+            - v3.0.9 App 图标换成 Muse 官方毛绒头像：官网 /images/landing/brand/hatch-avatar-134.webp 只有 134px，改从官网 /videos/avatars/hatch_connecting.mp4 320×320 首帧生成全套 AppIcon PNG（60@2x/@3x、76 iPad、29/40/20 等），Info.plist 去掉 CFBundleIconName 走 CFBundleIconFiles，不再用 Reynard 原蓝色 M 图标。
 
             安装：TrollStore 安装 Muse.ipa（可直接覆盖旧版 MuseDock 面板；旧的 Muse1~10 分身可以自行卸载）。
           files: |
