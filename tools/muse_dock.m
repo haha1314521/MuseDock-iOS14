@@ -3249,7 +3249,8 @@ static UIColor *MDRemainingColor(double remaining) {
     CGFloat half = side / 2.0;
     CGFloat minX = 6.0 + half;
     CGFloat maxX = bounds.size.width - 6.0 - half;
-    CGFloat minY = safe.top + 4.0 + half;
+    // 允许拖到屏幕最顶部（可进入状态栏区域），不再卡在安全区下方。
+    CGFloat minY = half;
     CGFloat maxY = bounds.size.height - safe.bottom - 6.0 - half;
     if (maxX < minX) maxX = minX;
     if (maxY < minY) maxY = minY;
