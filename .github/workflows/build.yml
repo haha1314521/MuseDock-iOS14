@@ -74,7 +74,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.1.3
+          tag_name: v3.1.4
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -101,6 +101,7 @@ jobs:
             - v3.1.1 修复账号2/未登录账号点「继续」报「身份验证不可用。请刷新页面并重试。」：v3.0.8 在 content script 里用 wrappedJSObject+exportFunction 改写页面 fetch，Gecko 下由扩展身份发起请求，Origin/Sec-Fetch-Site 不再是同源，Muse 的 /api/auth/native/restart 返回 403 Forbidden，页面把非 5xx 失败映射成该提示。现彻底移除页面 fetch 钩子（额度改回纯被动扫描 DOM/内嵌脚本）；同时把登录页「继续」按钮解锁逻辑从仅 /login 等路径扩展到 muse.ai 根路径登录表单，输入框有内容时去掉 disabled，避免出错后按钮灰掉点不了。
             - v3.1.2 顶栏按参考前端（截图）重做：全宽浅色/深色自适应毛玻璃条；左侧滚动账号区，当前账号浅蓝胶囊显示头像+名称+剩余额度「剩 X%」（剩余≤20%橙色），其他账号收起为头像圆点；右侧固定四个蓝色导航按钮：后退 / 前进 / 刷新（走 MDQueueNavigationCommand 页面命令）/ 设置；去掉顶栏的新增和设置圆形按钮（新增账号改从 设置→账号列表→＋新增账号）。
             - v3.1.3 顶栏改为可展开悬浮球：默认收起只显示右上角 44pt 悬浮球（当前账号剩余额度百分比，环进度随剩余变化）；点球展开按参考截图的紧凑账号栏（账号头像额度环+当前账号浅蓝胶囊剩X%+其他账号头像；加号新增账号在滚动区；去掉了后退/前进/刷新按钮，仅保留右侧设置齿轮；点外部或10秒自动收起；切换/新增/设置后自动收起）。
+            - v3.1.4 悬浮球缩小到 36pt、改到左上角（x=10, safe.top+4）；球内核字 10pt、头像环 34pt、在线点 8.5pt。
 
             安装：TrollStore 安装 Muse.ipa（可直接覆盖旧版 MuseDock 面板；旧的 Muse1~10 分身可以自行卸载）。
           files: |

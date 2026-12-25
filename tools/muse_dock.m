@@ -2646,13 +2646,13 @@ static void MDScheduleInitialURL(void);
 
     self.floatingBall = [UIButton buttonWithType:UIButtonTypeCustom];
     self.floatingBall.backgroundColor = MDAdaptiveColor(0xFFFFFF, 0x1C1C1E);
-    self.floatingBall.layer.cornerRadius = 22.0;
+    self.floatingBall.layer.cornerRadius = 18.0;
     self.floatingBall.layer.borderWidth = 0.8;
     self.floatingBall.layer.borderColor = MDAdaptiveColor(0xE2E3E7, 0x3A3A3C).CGColor;
     self.floatingBall.layer.shadowColor = [UIColor blackColor].CGColor;
     self.floatingBall.layer.shadowOpacity = 0.18;
-    self.floatingBall.layer.shadowRadius = 6.0;
-    self.floatingBall.layer.shadowOffset = CGSizeMake(0, 2.0);
+    self.floatingBall.layer.shadowRadius = 4.0;
+    self.floatingBall.layer.shadowOffset = CGSizeMake(0, 1.5);
     self.floatingBall.layer.masksToBounds = NO;
     [self.floatingBall addTarget:self action:@selector(toggleBarExpanded) forControlEvents:UIControlEventTouchUpInside];
     [self.barEffect addSubview:self.floatingBall];
@@ -3179,16 +3179,16 @@ static UIColor *MDRemainingColor(double remaining) {
     BOOL hasUsage = NO;
     double percent = MDUsagePercentForSlot(slot, &hasUsage);
     double remaining = hasUsage ? MAX(0.0, MIN(100.0, 100.0 - percent)) : -1.0;
-    CGFloat ballSide = 44.0;
-    UIView *ring = [self avatarRingViewForSlot:slot size:42.0 remaining:remaining hasUsage:hasUsage];
-    ring.frame = CGRectMake(1.0, 1.0, 42.0, 42.0);
+    CGFloat ballSide = 36.0;
+    UIView *ring = [self avatarRingViewForSlot:slot size:34.0 remaining:remaining hasUsage:hasUsage];
+    ring.frame = CGRectMake(1.0, 1.0, 34.0, 34.0);
     [self.floatingBall addSubview:ring];
 
     if (hasUsage) {
         // 球心显示当前账号剩余额度百分比（悬浮球默认态）。
         UILabel *pct = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, ballSide, ballSide)];
         pct.textAlignment = NSTextAlignmentCenter;
-        pct.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
+        pct.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightBold];
         pct.minimumScaleFactor = 0.7;
         pct.adjustsFontSizeToFitWidth = YES;
         pct.textColor = MDRemainingColor(remaining);
@@ -3198,8 +3198,8 @@ static UIColor *MDRemainingColor(double remaining) {
         pct.layer.cornerRadius = ballSide / 2.0;
         pct.layer.masksToBounds = YES;
         // 压在头像上做纯百分比球（不留头像），但缩到环内。
-        pct.frame = CGRectMake(4.0, 4.0, ballSide - 8.0, ballSide - 8.0);
-        pct.layer.cornerRadius = (ballSide - 8.0) / 2.0;
+        pct.frame = CGRectMake(3.0, 3.0, ballSide - 6.0, ballSide - 6.0);
+        pct.layer.cornerRadius = (ballSide - 6.0) / 2.0;
         [self.floatingBall addSubview:pct];
         self.floatingBall.accessibilityLabel = [NSString stringWithFormat:@"当前账号剩余 %.0f%%，点按展开", remaining];
     } else {
@@ -3209,10 +3209,10 @@ static UIColor *MDRemainingColor(double remaining) {
     BOOL hasOnline = NO;
     BOOL online = MDUsageOnlineForSlot(slot, &hasOnline);
     if (hasOnline) {
-        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(31.0, 31.0, 10.0, 10.0)];
+        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(24.0, 24.0, 8.5, 8.5)];
         dot.userInteractionEnabled = NO;
-        dot.layer.cornerRadius = 5.0;
-        dot.layer.borderWidth = 1.8;
+        dot.layer.cornerRadius = 4.25;
+        dot.layer.borderWidth = 1.5;
         dot.layer.borderColor = MDAdaptiveColor(0xFFFFFF, 0x1C1C1E).CGColor;
         dot.backgroundColor = online ? MDColorHex(MD_GREEN, 1.0) : MDAdaptiveColor(0xB4B7BD, 0x4A4F57);
         [self.floatingBall addSubview:dot];
@@ -3234,8 +3234,8 @@ static UIColor *MDRemainingColor(double remaining) {
     }
     self.barEffect.frame = bounds;
 
-    CGFloat ballSide = 44.0;
-    self.floatingBall.frame = CGRectMake(bounds.size.width - 10.0 - ballSide, safe.top + 4.0, ballSide, ballSide);
+    CGFloat ballSide = 36.0;
+    self.floatingBall.frame = CGRectMake(10.0, safe.top + 4.0, ballSide, ballSide);
 
     CGFloat contentH = 42.0;
     CGFloat clusterH = 50.0;
