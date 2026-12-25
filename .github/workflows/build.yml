@@ -74,7 +74,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.1.8
+          tag_name: v3.1.9
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -106,6 +106,7 @@ jobs:
             - v3.1.6 悬浮球可拖动（UIPanGestureRecognizer 0.94 缩放反馈，限制在屏幕安全区+边距内），拖动结束把中心坐标存 NSUserDefaults musedock.ballCenterX/Y，下次启动恢复；轻点仍展开账号栏。
             - v3.1.7 设置按钮改为浅蓝圆底+gearshape.fill 蓝色图标（仍在展开栏右侧）；加载遮罩/转圈/文字/重新加载按钮颜色改为浅色模式白底深字、深色模式深底浅字（修复浅色下加载页黑黑）。
             - v3.1.8 自动读取 Muse 账号名/头像：后台扩展每 15s（及 cookies/tab 变化后）用扩展 fetch 调 https://muse.ai/api/session（credentials include，走当前 Gecko profile 代理），递归找 muse_profile{name,profile_picture_url} 报 /profile；原生 control server 存 musedock.autoName.N / autoAvatarURL.N，按本地代理中继(NSURLSession connectionProxyDictionary)下载头像存 slotN/autoavatar.jpg，未手动改名/换头像时 nameForSlot/avatarImageForSlot 回退展示；手动改名或选相册头像仍优先。
+            - v3.1.9 账号资料读取修正：/api/session 是聊天会话接口不一定含资料，改为后台优先 GET /api/auth/native/bootstrap（登录态返回 muse_profile{name,profile_picture_url}），再试 /api/session；RSC 文本正则改非贪婪并兼容多次转义；Node 单测 logged-in/outs/escaped RSC 均通过。
 
             安装：TrollStore 安装 Muse.ipa（可直接覆盖旧版 MuseDock 面板；旧的 Muse1~10 分身可以自行卸载）。
           files: |

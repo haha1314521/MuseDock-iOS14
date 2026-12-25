@@ -127,7 +127,13 @@
     return null;
   }
   function unescapeProfileStr(s) {
-    return String(s).replace(/\\(["\\\/])/g, '$1').replace(/\\u0026/gi, '&').replace(/\\u002F/gi, '/');
+    s = String(s);
+    for (var pass = 0; pass < 3; pass++) {
+      var next = s.replace(/\\(["\\\/])/g, '$1').replace(/\\u0026/gi, '&').replace(/\\u002F/gi, '/');
+      if (next === s) break;
+      s = next;
+    }
+    return s;
   }
   function profileFromText(t) {
     if (!t) return null;
@@ -138,8 +144,8 @@
     if (t.indexOf('muse_profile') >= 0 || t.indexOf('profile_picture_url') >= 0) {
       var i = t.indexOf('muse_profile');
       var seg = i >= 0 ? t.slice(i, i + 1600) : t.slice(0, 4000);
-      var nm = seg.match(/\\?"name\\?"\s*:\s*\\?"((?:[^"\\]|\\.)*)\\?"/);
-      var av = seg.match(/\\?"profile_picture_url\\?"\s*:\s*\\?"((?:[^"\\]|\\.)*)\\?"/);
+      var nm = seg.match(/\\?"name\\?"\s*:\s*\\?"((?:\\.|[^"\\])*?)\\?"/);
+      var av = seg.match(/\\?"profile_picture_url\\?"\s*:\s*\\?"((?:\\.|[^"\\])*?)\\?"/);
       if (nm && av) {
         return { name: unescapeProfileStr(nm[1]), avatar: unescapeProfileStr(av[1]) };
       }
@@ -147,22 +153,38 @@
     return null;
   }
   var profileBusy = false;
+  var PROFILE_URLS = [
+    'https://muse.ai/api/auth/native/bootstrap',
+    'https://muse.ai/api/session'
+  ];
   function checkProfile() {
     if (profileBusy) return;
     profileBusy = true;
-    try {
-      fetch('https://muse.ai/api/session', { credentials: 'include', cache: 'no-store', headers: { 'Accept': 'application/json, text/plain, */*' } })
-        .then(function (r) { return r && r.ok ? r.text() : ''; })
-        .then(function (t) {
-          profileBusy = false;
-          var prof = profileFromText(t);
-          if (!prof || !prof.name || !prof.avatar) return;
-          var sig = prof.name + '|' + prof.avatar;
-          if (sig === lastProfileSig) return;
-          lastProfileSig = sig;
-          report('/profile?name=' + encodeURIComponent(prof.name) + '&avatar=' + encodeURIComponent(prof.avatar));
-        }, function () { profileBusy = false; });
-    } catch (e) { profileBusy = false; }
+    var idx = 0;
+    function next() {
+      if (idx >= PROFILE_URLS.length) {
+        profileBusy = false;
+        return;
+      }
+      var url = PROFILE_URLS[idx++];
+      try {
+        fetch(url, { credentials: 'include', cache: 'no-store', headers: { 'Accept': 'application/json, text/plain, */*' } })
+          .then(function (r) { return r && r.ok ? r.text() : ''; })
+          .then(function (t) {
+            var prof = profileFromText(t);
+            if (prof && prof.name && prof.avatar) {
+              profileBusy = false;
+              var sig = prof.name + '|' + prof.avatar;
+              if (sig === lastProfileSig) return;
+              lastProfileSig = sig;
+              report('/profile?name=' + encodeURIComponent(prof.name) + '&avatar=' + encodeURIComponent(prof.avatar));
+              return;
+            }
+            next();
+          }, function () { next(); });
+      } catch (e) { next(); }
+    }
+    next();
   }
   checkProfile();
   setInterval(checkProfile, 15000);
