@@ -3301,7 +3301,12 @@ static UIColor *MDRemainingColor(double remaining) {
 
     CGFloat contentH = 42.0;
     CGFloat clusterH = 50.0;
-    CGFloat topInset = 4.0;
+    // 展开栏跟随悬浮球当前位置（垂直方向就近展开，不再固定跳到顶部）。
+    CGFloat clusterTop = ballCenter.y - clusterH / 2.0;
+    CGFloat minClusterTop = safe.top + 4.0;
+    CGFloat maxClusterTop = bounds.size.height - safe.bottom - 4.0 - clusterH;
+    if (maxClusterTop < minClusterTop) maxClusterTop = minClusterTop;
+    clusterTop = MAX(minClusterTop, MIN(maxClusterTop, clusterTop));
     CGFloat spacing = 5.0;
     CGFloat cursor = 0.0;
     for (UIView *item in self.barItems) {
@@ -3320,13 +3325,13 @@ static UIColor *MDRemainingColor(double remaining) {
     CGFloat navWidth = navCount * btnW + (navCount > 0 ? (navCount - 1) * btnGap : 0.0);
     CGFloat navX = bounds.size.width - rightPad - navWidth;
     for (UIButton *b in self.barNavButtons) {
-        b.frame = CGRectMake(navX, safe.top + topInset + (clusterH - btnH) / 2.0, btnW, btnH);
+        b.frame = CGRectMake(navX, clusterTop + (clusterH - btnH) / 2.0, btnW, btnH);
         navX += btnW + btnGap;
     }
 
     CGFloat maxClusterW = MAX(0.0, bounds.size.width - 10.0 - 6.0 - rightPad - navWidth - 10.0);
     CGFloat clusterW = MIN(contentW + 9.0, maxClusterW);
-    self.barCluster.frame = CGRectMake(10.0, safe.top + topInset, clusterW, clusterH);
+    self.barCluster.frame = CGRectMake(10.0, clusterTop, clusterW, clusterH);
     self.barScrollView.frame = CGRectMake(3.0, (clusterH - contentH) / 2.0, MAX(0.0, clusterW - 9.0), contentH);
     self.barScrollView.contentSize = CGSizeMake(contentW, contentH);
     self.barScrollView.contentInset = UIEdgeInsetsZero;
