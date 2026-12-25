@@ -3584,7 +3584,7 @@ static void MDTryTriggerMuseTab(NSInteger attempt, NSInteger readyPolls) {
     SEL selector = NSSelectorFromString(@"newTabKeyCommand:");
     if (!browserVC || browserVC.presentedViewController || ![browserVC respondsToSelector:selector]) {
         if (readyPolls < 100) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 MDTryTriggerMuseTab(attempt, readyPolls + 1);
             });
         } else {
@@ -3620,7 +3620,7 @@ static void MDScheduleInitialURL(void) {
     gMDBootstrapBaseline = CFAbsoluteTimeGetCurrent();
     // Start opening Muse as soon as the browser view controller is ready
     // instead of always burning a fixed 1.2s on every first account open.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         MDTryTriggerMuseTab(0, 0);
     });
 }

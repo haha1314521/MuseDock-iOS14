@@ -118,7 +118,7 @@ static void MDHandleControlClient(int fd) {
     if (flags >= 0) {
         fcntl(fd, F_SETFL, flags | O_NONBLOCK);
     }
-    char buffer[4096];
+    char buffer[16384];
     size_t used = 0;
     double deadline = CFAbsoluteTimeGetCurrent() + 2.0;
     while (used < sizeof(buffer) - 1) {
@@ -234,10 +234,14 @@ static void MDHandleControlClient(int fd) {
             }
             if (avatar.length > 0) {
                 NSString *key = [NSString stringWithFormat:@"musedock.autoAvatarURL.%ld", (long)gMDActiveSlot];
-                if (![[defaults stringForKey:key] isEqualToString:avatar]) {
+                BOOL urlChanged = ![[defaults stringForKey:key] isEqualToString:avatar];
+                BOOL fileMissing = ![[NSFileManager defaultManager] fileExistsAtPath:MDAutoAvatarPath(gMDActiveSlot)];
+                if (urlChanged) {
                     [defaults setObject:avatar forKey:key];
-                    MDDownloadAutoAvatar(avatar, gMDActiveSlot);
                     didChange = YES;
+                }
+                if (urlChanged || fileMissing) {
+                    MDDownloadAutoAvatar(avatar, gMDActiveSlot);
                 }
             }
             if (didChange) {
@@ -247,6 +251,31 @@ static void MDHandleControlClient(int fd) {
             statusCode = 204;
             statusReason = @"No Content";
             body = @"";
+        } else if ([path isEqualToString:@"/usageaction"]) {
+            NSString *action = params[@"action"];
+            NSString *actBody = params[@"body"];
+            if (action.length > 0 && actBody != nil) {
+                NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+                [defaults setObject:action forKey:@"musedock.usageAction"];
+                [defaults setObject:actBody forKey:@"musedock.usageBody"];
+                [defaults synchronize];
+                statusCode = 204;
+                statusReason = @"No Content";
+                body = @"";
+            } else {
+                statusCode = 400;
+                statusReason = @"Bad Request";
+                body = @"bad usage action";
+            }
+        } else if ([path isEqualToString:@"/getusageaction"]) {
+            NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+            NSString *action = [defaults stringForKey:@"musedock.usageAction"] ?: @"";
+            NSString *actBody = [defaults stringForKey:@"musedock.usageBody"] ?: @"";
+            NSDictionary *obj = @{@"action": action, @"body": actBody};
+            NSData *json = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
+            body = json ? ([[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] ?: @"{}") : @"{}";
+            statusCode = 200;
+            statusReason = @"OK";
         } else if ([path isEqualToString:@"/command"]) {
             NSString *command = MDTakePendingCommand();
             if (command.length > 0) {

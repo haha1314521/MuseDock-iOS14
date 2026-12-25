@@ -18,6 +18,22 @@
     return tryNext();
   }
 
+  function nativeGet(path) {
+    var i = 0;
+    function tryNext() {
+      if (i >= PORTS.length) return Promise.resolve(null);
+      var url = 'http://127.0.0.1:' + PORTS[i] + path;
+      i++;
+      return fetch(url, { method: 'GET', cache: 'no-store' })
+        .then(function (resp) {
+          if (!resp.ok) return null;
+          return resp.text();
+        })
+        .catch(function () { return tryNext(); });
+    }
+    return tryNext();
+  }
+
   function pollCommand() {
     var i = 0;
     function tryNext() {
@@ -51,6 +67,30 @@
           report('/usage?percent=' + encodeURIComponent(String(v)));
         }
         return;
+      }
+      if (message.type === 'musedock-profile') {
+        var name = message.name || '';
+        var avatar = message.avatar || '';
+        if (name || avatar) {
+          report('/profile?name=' + encodeURIComponent(String(name)) +
+                 '&avatar=' + encodeURIComponent(String(avatar)));
+        }
+        return;
+      }
+      if (message.type === 'musedock-usage-action') {
+        var action = message.action || '';
+        var body = message.body;
+        if (action && body != null) {
+          report('/usageaction?action=' + encodeURIComponent(String(action)) +
+                 '&body=' + encodeURIComponent(String(body)));
+        }
+        return;
+      }
+      if (message.type === 'musedock-get-usage-action') {
+        return nativeGet('/getusageaction').then(function (text) {
+          if (!text) return null;
+          try { return JSON.parse(text); } catch (e) { return null; }
+        });
       }
       if (message.type === 'musedock-poll') {
         return pollCommand();
@@ -154,7 +194,6 @@
   }
   var profileBusy = false;
   var PROFILE_URLS = [
-    'https://muse.ai/api/auth/native/bootstrap',
     'https://muse.ai/api/session'
   ];
   function checkProfile() {

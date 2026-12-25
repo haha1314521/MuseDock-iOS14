@@ -78,6 +78,19 @@ static id MDDefaultWorkspace(void) {
     return nil;
 }
 
+static BOOL MDWaitForNewProcess(NSString *bundleID, pid_t oldPID, int maxMilliseconds) {
+    int waited = 0;
+    while (waited < maxMilliseconds) {
+        pid_t pid = MDProcessIDForBundle(bundleID);
+        if (pid > 0 && pid != oldPID) {
+            return YES;
+        }
+        usleep(60000);
+        waited += 60;
+    }
+    return NO;
+}
+
 static BOOL MDLaunchViaSBS(NSString *bundleID) {
     void *sbs = MDSpringBoardServices();
     if (!sbs) {
@@ -200,43 +213,34 @@ int main(int argc, char *argv[]) {
             }
         }
         MDWriteLog([NSString stringWithFormat:@"helper: old app gone ppid=%d", currentParent]);
-        usleep(350000);
+        usleep(100000);
 
         BOOL launched = NO;
         for (int attempt = 0; attempt < 8 && !launched; attempt++) {
             MDWriteLog([NSString stringWithFormat:@"helper: attempt=%d", attempt]);
 
-            MDLaunchViaSBS(bundleID);
-            usleep(450000);
-            pid_t pid = MDProcessIDForBundle(bundleID);
-            if (pid > 0 && pid != appPID) {
-                MDWriteLog([NSString stringWithFormat:@"helper: launched via SBS newpid=%d", pid]);
+            if (MDLaunchViaSBS(bundleID) && MDWaitForNewProcess(bundleID, appPID, 650)) {
+                MDWriteLog(@"helper: launched via SBS");
                 launched = YES;
                 break;
             }
 
-            MDLaunchViaWorkspace(bundleID);
-            usleep(450000);
-            pid = MDProcessIDForBundle(bundleID);
-            if (pid > 0 && pid != appPID) {
-                MDWriteLog([NSString stringWithFormat:@"helper: launched via workspace newpid=%d", pid]);
+            if (MDLaunchViaWorkspace(bundleID) && MDWaitForNewProcess(bundleID, appPID, 650)) {
+                MDWriteLog(@"helper: launched via workspace");
                 launched = YES;
                 break;
             }
 
-            MDLaunchViaURL(urlScheme);
-            usleep(500000);
-            pid = MDProcessIDForBundle(bundleID);
-            if (pid > 0 && pid != appPID) {
-                MDWriteLog([NSString stringWithFormat:@"helper: launched via URL newpid=%d", pid]);
+            if (MDLaunchViaURL(urlScheme) && MDWaitForNewProcess(bundleID, appPID, 700)) {
+                MDWriteLog(@"helper: launched via URL");
                 launched = YES;
                 break;
             }
 
-            usleep(350000);
+            usleep(150000);
         }
         MDWriteLog([NSString stringWithFormat:@"helper: done launched=%d", launched]);
-        usleep(200000);
+        usleep(100000);
     }
     return 0;
 }

@@ -1,7 +1,8 @@
 // Injected into every muse.ai page by the built-in readerview WebExtension
-// (patched into the app bundle at document_start). Scrapes Muse's usage
-// percent from page fetch/XHR responses, embedded Next.js script payloads and
-// visible DOM, then reports it to the native dylib's local control server.
+// (patched into the app bundle at document_start). Quota/profile capture runs
+// in the PAGE world (injected via the page CSP nonce) so the fetch hook keeps
+// Muse's same-origin principal; the content script only relays results to the
+// native dylib's local control server.
 (function () {
   if (!/(^|\.)muse\.ai$/i.test(location.hostname)) return;
   if (window.__museDockUsageProbe) return;
@@ -21,14 +22,136 @@
     } catch (e) {}
   }
 
+  function unescapeProfileStr(s) {
+    s = String(s);
+    for (var pass = 0; pass < 3; pass++) {
+      var next = s.replace(/\\(["\\\/])/g, '$1')
+                  .replace(/\\u0026/gi, '&')
+                  .replace(/\\u002F/gi, '/')
+                  .replace(/\\u003D/gi, '=');
+      if (next === s) break;
+      s = next;
+    }
+    return s;
+  }
+
+  function resolveProfileAvatar(u) {
+    if (!u) return '';
+    u = unescapeProfileStr(u).replace(/&amp;/g, '&');
+    if (u.indexOf('//') === 0) return 'https:' + u;
+    if (u.charAt(0) === '/') return 'https://muse.ai' + u;
+    if (/^https?:\/\//i.test(u)) return u;
+    return '';
+  }
+
+  function pickAvatar(o) {
+    if (!o || typeof o !== 'object') return '';
+    var keys = ['profile_picture_url', 'profilePictureUrl', 'profile_pic_url', 'profilePicUrl',
+                'avatar_url', 'avatarUrl', 'avatar', 'picture_url'];
+    for (var i = 0; i < keys.length; i++) {
+      var v = o[keys[i]];
+      if (typeof v === 'string' && v.length > 0) return resolveProfileAvatar(v);
+    }
+    return '';
+  }
+
+  function pickName(o) {
+    if (!o || typeof o !== 'object') return '';
+    var keys = ['name', 'display_name', 'displayName', 'muse_name', 'title'];
+    for (var i = 0; i < keys.length; i++) {
+      var v = o[keys[i]];
+      if (typeof v === 'string' && v.trim().length > 0) return unescapeProfileStr(v.trim());
+    }
+    return '';
+  }
+
+  function findMuseProfileObject(obj, depth) {
+    if (!obj || typeof obj !== 'object' || depth > 8) return null;
+    var mp = null;
+    try { mp = obj.muse_profile || obj.museProfile; } catch (e) {}
+    if (mp) {
+      if (typeof mp === 'string') {
+        try { mp = JSON.parse(mp); } catch (e) { mp = null; }
+      }
+      if (mp && typeof mp === 'object') {
+        var nm = pickName(mp), av = pickAvatar(mp);
+        if (nm || av) return { name: nm, avatar: av };
+      }
+    }
+    if (depth < 4) {
+      try {
+        if (typeof obj.profile_picture_url === 'string' || typeof obj.profilePictureUrl === 'string') {
+          var directName = pickName(obj);
+          var directAvatar = pickAvatar(obj);
+          if (directName && directAvatar) return { name: directName, avatar: directAvatar };
+        }
+      } catch (e) {}
+    }
+    var keys = null;
+    try { keys = Object.keys(obj); } catch (e) { return null; }
+    for (var i = 0; i < keys.length && i < 120; i++) {
+      var v = null;
+      try { v = obj[keys[i]]; } catch (e) { continue; }
+      if (v && typeof v === 'object') {
+        var r = findMuseProfileObject(v, depth + 1);
+        if (r) return r;
+      }
+    }
+    return null;
+  }
+
+  function profileFromText(t) {
+    if (!t || typeof t !== 'string' || t.length > 500000) return null;
+    if (t.indexOf('muse_profile') < 0 && t.indexOf('museProfile') < 0 &&
+        t.indexOf('profile_picture_url') < 0 && t.indexOf('profilePictureUrl') < 0) {
+      return null;
+    }
+    try {
+      var p = findMuseProfileObject(JSON.parse(t), 0);
+      if (p && (p.name || p.avatar)) return p;
+    } catch (e) {}
+    var idx = t.indexOf('muse_profile');
+    if (idx < 0) idx = t.indexOf('museProfile');
+    if (idx < 0) idx = t.indexOf('profile_picture_url');
+    if (idx < 0) idx = t.indexOf('profilePictureUrl');
+    if (idx < 0) return null;
+    var start = Math.max(0, idx - 200);
+    var seg = t.slice(start, Math.min(t.length, idx + 2200));
+    var nm = seg.match(/\\?"(?:name|display_name|displayName)\\?"\s*:\s*\\?"((?:\\.|[^"\\])*?)\\?"/);
+    var av = seg.match(/\\?"(?:profile_picture_url|profilePictureUrl|profile_pic_url|avatar_url|avatar)\\?"\s*:\s*\\?"((?:\\.|[^"\\])*?)\\?"/);
+    if (nm || av) {
+      var out = {};
+      if (nm) out.name = unescapeProfileStr(nm[1]).trim();
+      if (av) out.avatar = resolveProfileAvatar(av[1]);
+      if (out.name || out.avatar) return out;
+    }
+    return null;
+  }
+
+  var lastProfileSig = '';
+  function reportProfile(p) {
+    if (!p) return;
+    var name = p.name || '';
+    var avatar = p.avatar || '';
+    if (!name && !avatar) return;
+    var sig = name + '|' + avatar;
+    if (sig === lastProfileSig) return;
+    lastProfileSig = sig;
+    try {
+      var pr = browser.runtime.sendMessage({ type: 'musedock-profile', name: name, avatar: avatar });
+      if (pr && pr.catch) pr.catch(function () {});
+    } catch (e) {}
+  }
+
   function parsePercentUsed(t) {
     if (!t || typeof t !== 'string') return null;
     if (t.indexOf('percentUsed') < 0 && t.indexOf('percent_used') < 0 &&
         t.indexOf('usagePercent') < 0 && t.indexOf('usedPercent') < 0 &&
-        t.indexOf('usage_percent') < 0 && t.indexOf('weeklyPercentUsed') < 0) {
+        t.indexOf('usage_percent') < 0 && t.indexOf('weeklyPercentUsed') < 0 &&
+        t.indexOf('weekly_percent_used') < 0) {
       return null;
     }
-    var re = /(?:\\?["'])?(?:percentUsed|percent_used|usagePercent|usedPercent|usage_percent|weeklyPercentUsed)(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(\d{1,3}(?:\.\d+)?)/i;
+    var re = /(?:\\?["'])?(?:percentUsed|percent_used|usagePercent|usedPercent|usage_percent|weeklyPercentUsed|weekly_percent_used)(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(\d{1,3}(?:\.\d+)?)/i;
     var m = t.match(re);
     if (!m) return null;
     var v = parseFloat(m[1]);
@@ -36,7 +159,7 @@
   }
 
   function scanText(t) {
-    if (!t) return false;
+    if (!t || typeof t !== 'string') return false;
     var pv = parsePercentUsed(t);
     if (pv !== null) { send(pv); return true; }
     var patterns = [
@@ -53,6 +176,444 @@
       }
     }
     return false;
+  }
+
+  // Events dispatched by the page-world probe (string/number details only so
+  // they cross Gecko's Xray boundary cleanly).
+  window.addEventListener('__musedock_quota', function (ev) {
+    try { send(ev.detail); } catch (e) {}
+  });
+  window.addEventListener('__musedock_profile', function (ev) {
+    try {
+      var p = profileFromText(String(ev.detail || ''));
+      if (p) reportProfile(p);
+    } catch (e) {}
+  });
+  window.addEventListener('__musedock_action', function (ev) {
+    try {
+      var d = JSON.parse(String(ev.detail || '{}'));
+      if (d && d.action) {
+        var pr = browser.runtime.sendMessage({ type: 'musedock-usage-action', action: d.action, body: d.body || '' });
+        if (pr && pr.catch) pr.catch(function () {});
+      }
+    } catch (e) {}
+  });
+
+  // Page-world probe source. Runs in the real page context (injected as an
+  // inline script carrying Muse's CSP nonce), so wrapping window.fetch does NOT
+  // change request origin/principal and cannot trigger the old login 403.
+  function pageProbeMain() {
+    if (window.__museDockPageProbe) return;
+    window.__museDockPageProbe = true;
+    var ACT = '__museUsageAction';
+    var BODY = '__museUsageBody';
+    var SEED = '__museSeedAction';
+    var origFetch = window.fetch ? window.fetch.bind(window) : null;
+    var profileKeys = /muse_profile|museProfile|profile_picture_url|profilePictureUrl/;
+
+    function fire(name, detail) {
+      try { window.dispatchEvent(new CustomEvent(name, { detail: detail })); } catch (e) {}
+    }
+    function parsePercentUsed(t) {
+      if (!t || typeof t !== 'string') return null;
+      if (t.indexOf('percentUsed') < 0 && t.indexOf('percent_used') < 0 &&
+          t.indexOf('usagePercent') < 0 && t.indexOf('usedPercent') < 0 &&
+          t.indexOf('usage_percent') < 0 && t.indexOf('weeklyPercentUsed') < 0 &&
+          t.indexOf('weekly_percent_used') < 0) {
+        return null;
+      }
+      var re = /(?:\\?["'])?(?:percentUsed|percent_used|usagePercent|usedPercent|usage_percent|weeklyPercentUsed|weekly_percent_used)(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(\d{1,3}(?:\.\d+)?)/i;
+      var m = t.match(re);
+      if (!m) return null;
+      var v = parseFloat(m[1]);
+      return (isFinite(v) && v >= 0 && v <= 100) ? v : null;
+    }
+    function sendQuota(t) {
+      var pv = parsePercentUsed(t);
+      if (pv !== null) { fire('__musedock_quota', pv); return true; }
+      var pats = [
+        /(\d{1,3}(?:\.\d+)?)\s*%\s*(?:used|已使用|已用|of\s+(?:weekly\s+)?quota)/i,
+        /(?:used|已使用|已用|usage|quota)[^%\d]{0,24}?(\d{1,3}(?:\.\d+)?)\s*%/i,
+        /(?:额度|用量|使用量|剩余额度)[^%\d]{0,40}?(\d{1,3}(?:\.\d+)?)\s*%/,
+        /(\d{1,3}(?:\.\d+)?)\s*%[^%]{0,12}(?:额度|用量|剩余)/
+      ];
+      for (var i = 0; i < pats.length; i++) {
+        var m = t.match(pats[i]);
+        if (m) {
+          var v = parseFloat(m[1]);
+          if (isFinite(v) && v >= 0 && v <= 100) { fire('__musedock_quota', v); return true; }
+        }
+      }
+      return false;
+    }
+    function sendProfileText(t) {
+      if (!t || t.length > 400000 || !profileKeys.test(t)) return;
+      fire('__musedock_profile', t);
+    }
+    function headerVal(headers, name) {
+      if (!headers) return null;
+      try { if (typeof headers.get === 'function') return headers.get(name); } catch (e) {}
+      try {
+        if (Array.isArray(headers)) {
+          for (var i = 0; i < headers.length; i++) {
+            if (headers[i] && String(headers[i][0]).toLowerCase() === name) return headers[i][1];
+          }
+          return null;
+        }
+        for (var k in headers) {
+          if (String(k).toLowerCase() === name) return headers[k];
+        }
+      } catch (e) {}
+      return null;
+    }
+    function saveAction(action, body) {
+      if (!action || body == null || body.length > 4000) return;
+      try {
+        localStorage.setItem(ACT, action);
+        localStorage.setItem(BODY, body);
+      } catch (e) {}
+      fire('__musedock_action', JSON.stringify({ action: action, body: body }));
+    }
+    function clearAction() {
+      try { localStorage.removeItem(ACT); localStorage.removeItem(BODY); } catch (e) {}
+    }
+    function readAction() {
+      var action = null, body = null;
+      try { action = localStorage.getItem(ACT); body = localStorage.getItem(BODY); } catch (e) {}
+      if (!action || body == null) {
+        try {
+          var seed = localStorage.getItem(SEED);
+          if (seed) {
+            var d = JSON.parse(seed);
+            if (d && d.action && d.body != null) { action = d.action; body = d.body; }
+          }
+        } catch (e) {}
+      }
+      return (action && body != null) ? { action: action, body: body } : null;
+    }
+    window.addEventListener('__musedock_seed_action', function (ev) {
+      try {
+        var d = JSON.parse(String(ev.detail || '{}'));
+        if (d && d.action && d.body != null) {
+          try { localStorage.setItem(ACT, d.action); localStorage.setItem(BODY, d.body); } catch (e) {}
+          setTimeout(function () { refreshUsage(true); }, 300);
+        }
+      } catch (e) {}
+    });
+
+    var refreshing = false;
+    var lastRefreshAt = 0;
+    function refreshUsage(force) {
+      if (window.__musePaused || refreshing || !origFetch) return;
+      var saved = readAction();
+      if (!saved) { scanAll(); return; }
+      var now = Date.now();
+      if (!force && now - lastRefreshAt < 15000) return;
+      lastRefreshAt = now;
+      refreshing = true;
+      origFetch('/', {
+        method: 'POST',
+        headers: { 'next-action': saved.action, 'content-type': 'text/plain;charset=UTF-8' },
+        credentials: 'include',
+        body: saved.body
+      }).then(function (r) {
+        if (!r) return '';
+        if (!r.ok) {
+          if (r.status === 400 || r.status === 401 || r.status === 403 || r.status === 404) clearAction();
+          return '';
+        }
+        return r.text();
+      }).then(function (t) {
+        if (!t) return;
+        if (!sendQuota(t)) {
+          if (!/percentUsed|percent_used|usagePercent|usedPercent/i.test(t)) clearAction();
+        }
+        sendProfileText(t);
+      }).catch(function () {}).then(function () { refreshing = false; });
+    }
+
+    window.__museRefreshUsage = function (force) { refreshUsage(force); };
+
+    function scanAll() {
+      try {
+        var bodyText = document.body ? document.body.innerText : '';
+        if (bodyText) sendQuota(bodyText);
+      } catch (e) {}
+      try {
+        var scripts = document.scripts || [];
+        for (var i = 0; i < scripts.length && i < 120; i++) {
+          var t = scripts[i] && scripts[i].textContent;
+          if (!t || t.length > 1500000) continue;
+          if (t.indexOf('percentUsed') >= 0 || t.indexOf('percent_used') >= 0 ||
+              t.indexOf('usagePercent') >= 0 || t.indexOf('usedPercent') >= 0) {
+            sendQuota(t);
+          }
+          if (profileKeys.test(t)) sendProfileText(t);
+        }
+      } catch (e) {}
+    }
+    setInterval(function () { if (!window.__musePaused) scanAll(); }, 8000);
+    setInterval(function () { refreshUsage(false); }, 60000);
+    try {
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) { scanAll(); refreshUsage(false); }
+      });
+    } catch (e) {}
+    try {
+      document.addEventListener('DOMContentLoaded', function () {
+        scanAll();
+        setTimeout(function () { refreshUsage(true); }, 2500);
+      });
+    } catch (e) {}
+
+    if (origFetch) {
+      window.fetch = function (input, init) {
+        var args = arguments;
+        var reqUrl = (input && input.url) ? input.url : input;
+        var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+        var action = null;
+        try {
+          action = headerVal(init && init.headers, 'next-action') ||
+                   headerVal(input && input.headers, 'next-action');
+        } catch (e) {}
+        var bodyPromise = null;
+        try {
+          if (init && init.body != null) {
+            var b = init.body;
+            if (typeof b === 'string') bodyPromise = Promise.resolve(b);
+            else if (b && typeof b.toString === 'function' && Object.prototype.toString.call(b) === '[object URLSearchParams]') bodyPromise = Promise.resolve(b.toString());
+            else bodyPromise = Promise.resolve(null);
+          } else if (input && typeof input.clone === 'function') {
+            bodyPromise = input.clone().text().catch(function () { return null; });
+          } else {
+            bodyPromise = Promise.resolve(null);
+          }
+        } catch (e) { bodyPromise = Promise.resolve(null); }
+
+        var inspectQuota = false, inspectProfile = false, u0 = null;
+        try {
+          u0 = new URL(String(reqUrl), location.href);
+          var pname = u0.pathname || '';
+          var same = u0.origin === location.origin;
+          var skip = /^\/_next\/static\//i.test(pname) ||
+                     /\.(?:js|css|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|map)(?:$|\?)/i.test(pname);
+          if (same && !skip) {
+            inspectQuota = (method === 'POST' && pname === '/') ||
+                           /usage|subscription|quota|billing/i.test(pname);
+            inspectProfile = /^\/api\//i.test(pname) && !/fileserver-read|video-proxy/i.test(pname);
+            if (/profile|settings|account|user|session|bootstrap/i.test(pname)) inspectProfile = true;
+            if (method === 'POST' && pname === '/' && action) {
+              var known = readAction();
+              if (known && known.action !== action) {
+                // Once the usage action is known, do not tee unrelated server
+                // actions (chat streaming) through response.clone().text().
+                inspectQuota = false;
+                inspectProfile = false;
+              }
+            }
+          }
+        } catch (e) {}
+
+        var p = origFetch.apply(window, args);
+        if (!inspectQuota && !inspectProfile) return p;
+        try {
+          p.then(function (resp) {
+            try {
+              if (!resp) return;
+              var ct = '';
+              try { ct = (resp.headers && resp.headers.get && resp.headers.get('content-type')) || ''; } catch (e) {}
+              if (ct && !/json|text|javascript|xml|x-component|plain/i.test(ct)) return;
+              var clen = 0;
+              try { clen = parseInt((resp.headers && resp.headers.get && resp.headers.get('content-length')) || '0', 10) || 0; } catch (e) {}
+              if (clen > 500000) return;
+              var clone = resp.clone();
+              clone.text().then(function (t) {
+                if (!t || t.length > 500000) return;
+                if (inspectQuota) sendQuota(t);
+                if (method === 'POST' && u0 && u0.origin === location.origin &&
+                    u0.pathname === '/' && action && /percentUsed|percent_used/i.test(t)) {
+                  bodyPromise.then(function (b) { saveAction(action, b); });
+                }
+                if (inspectProfile || inspectQuota) sendProfileText(t);
+              }).catch(function () {});
+            } catch (e) {}
+          }).catch(function () {});
+        } catch (e) {}
+        return p;
+      };
+    }
+
+    function closeSettingsDialog() {
+      var beforeHref = location.href;
+      try {
+        var ev = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true });
+        document.dispatchEvent(ev);
+        window.dispatchEvent(ev);
+      } catch (e) {}
+      setTimeout(function () {
+        if (location.href !== beforeHref) {
+          try { history.back(); } catch (e) {}
+          return;
+        }
+        try {
+          var els = document.querySelectorAll('button,[role="button"],[aria-label]');
+          for (var i = 0; i < els.length && i < 200; i++) {
+            var el = els[i];
+            var lab = '';
+            try { lab = (el.getAttribute('aria-label') || el.getAttribute('title') || '').trim(); } catch (e) {}
+            if (/^(close|关闭|dismiss)$/i.test(lab)) {
+              try { el.click(); } catch (e) {}
+              break;
+            }
+          }
+        } catch (e) {}
+      }, 120);
+    }
+
+    // If no usage action is known yet, once per profile gently open Muse's
+    // Settings / Usage surface so the page issues its usage server action; the
+    // fetch hook above learns it and stores it for all accounts. It also lets
+    // us capture the Muse profile (name/avatar) shown on that screen.
+    function tryAutoDiscoverUsage() {
+      if (window.__musePaused || readAction()) return;
+      try { if (localStorage.getItem('__museAutoDiscoverTried')) return; } catch (e) {}
+      var p = String(location.pathname || '').toLowerCase();
+      if (/login|signin|sign-in|auth|oidc/.test(p)) return;
+      if (!document.body) return;
+      var target = null;
+      try {
+        var els = document.querySelectorAll('button,[role="button"],a');
+        for (var i = 0; i < els.length; i++) {
+          var el = els[i];
+          var lab = '';
+          try {
+            lab = ((el.getAttribute('aria-label') || '') + ' ' +
+                   (el.getAttribute('title') || '') + ' ' +
+                   (el.textContent || '')).replace(/\s+/g, ' ').trim();
+          } catch (e) {}
+          if (/^(settings|preferences|settings & preferences|设置|偏好设置)$/i.test(lab)) {
+            var rect = null;
+            try { rect = el.getBoundingClientRect(); } catch (e) {}
+            if (rect && rect.width > 0 && rect.height > 0) { target = el; break; }
+          }
+        }
+      } catch (e) {}
+      if (!target) return;
+      try { localStorage.setItem('__museAutoDiscoverTried', '1'); } catch (e) {}
+      try { target.click(); } catch (e) { return; }
+      var steps = 0;
+      var timer = setInterval(function () {
+        if (readAction()) {
+          clearInterval(timer);
+          setTimeout(closeSettingsDialog, 400);
+          return;
+        }
+        steps++;
+        if (steps === 8) {
+          try {
+            var items = document.querySelectorAll('button,[role="button"],a,[role="tab"]');
+            for (var j = 0; j < items.length; j++) {
+              var it = items[j];
+              var t = ((it.getAttribute('aria-label') || '') + ' ' + (it.textContent || '')).replace(/\s+/g, ' ').trim();
+              if (/^(usage|用量|使用量|额度|quota|limits?|subscription|订阅|plan|套餐|计划)$/i.test(t) ||
+                  (/usage|用量|额度|quota/i.test(t) && t.length < 24)) {
+                try { it.click(); } catch (e) {}
+                break;
+              }
+            }
+          } catch (e) {}
+        }
+        if (steps >= 28) {
+          clearInterval(timer);
+          closeSettingsDialog();
+        }
+      }, 250);
+    }
+
+    scanAll();
+    setTimeout(function () { scanAll(); refreshUsage(true); }, 2000);
+    setTimeout(tryAutoDiscoverUsage, 5500);
+    setTimeout(tryAutoDiscoverUsage, 12000);
+  }
+
+  // Inject the page-world probe as early as possible. Muse serves a CSP with a
+  // per-response nonce on its script tags; wait for the first script element
+  // (before async chunks execute) and reuse its nonce so the inline probe is
+  // allowed to run in the real page world.
+  var probeInjected = false;
+  var probeObserver = null;
+  var probePollTimer = null;
+  function injectPageProbe() {
+    if (probeInjected) return true;
+    if (!document.documentElement) return false;
+    var nonce = '';
+    try {
+      var scripts = document.scripts || [];
+      for (var i = 0; i < scripts.length; i++) {
+        var sc = scripts[i];
+        if (!sc) continue;
+        try { nonce = sc.nonce || sc.getAttribute('nonce') || ''; } catch (e) { nonce = ''; }
+        if (nonce) break;
+      }
+    } catch (e) {}
+    if (!nonce) return false;
+    try {
+      var s = document.createElement('script');
+      s.setAttribute('nonce', nonce);
+      try { s.nonce = nonce; } catch (e) {}
+      s.textContent = '(' + pageProbeMain.toString() + ')();';
+      (document.head || document.documentElement).appendChild(s);
+      s.remove();
+      probeInjected = true;
+      try { if (probeObserver) probeObserver.disconnect(); } catch (e) {}
+      if (probePollTimer) { clearInterval(probePollTimer); probePollTimer = null; }
+      requestStoredUsageAction(0);
+      return true;
+    } catch (e) {}
+    return false;
+  }
+  function startProbeInjection() {
+    if (injectPageProbe()) return;
+    try {
+      probeObserver = new MutationObserver(function () { injectPageProbe(); });
+      probeObserver.observe(document.documentElement || document, { childList: true, subtree: true });
+    } catch (e) {}
+    var tries = 0;
+    probePollTimer = setInterval(function () {
+      if (injectPageProbe() || ++tries > 60) {
+        clearInterval(probePollTimer);
+        probePollTimer = null;
+      }
+    }, 50);
+    setTimeout(function () {
+      if (!probeInjected) {
+        try {
+          var s = document.createElement('script');
+          s.textContent = '(' + pageProbeMain.toString() + ')();';
+          (document.head || document.documentElement).appendChild(s);
+          s.remove();
+          probeInjected = true;
+          requestStoredUsageAction(0);
+        } catch (e) {}
+      }
+    }, 3500);
+  }
+  function requestStoredUsageAction(attempt) {
+    try {
+      var p = browser.runtime.sendMessage({ type: 'musedock-get-usage-action' });
+      if (!p || typeof p.then !== 'function') return;
+      p.then(function (res) {
+        if (res && res.action && res.body != null) {
+          window.dispatchEvent(new CustomEvent('__musedock_seed_action', {
+            detail: JSON.stringify({ action: res.action, body: res.body })
+          }));
+        } else if (attempt < 3) {
+          setTimeout(function () { requestStoredUsageAction(attempt + 1); }, 1200);
+        }
+      }, function () {
+        if (attempt < 3) setTimeout(function () { requestStoredUsageAction(attempt + 1); }, 1200);
+      });
+    } catch (e) {}
   }
 
   var lastInputAt = 0, editableFocused = false, refreshDeferred = false;
@@ -75,6 +636,11 @@
             t.indexOf('usagePercent') >= 0 || t.indexOf('usedPercent') >= 0) {
           if (scanText(t)) return true;
         }
+        if (t.indexOf('muse_profile') >= 0 || t.indexOf('museProfile') >= 0 ||
+            t.indexOf('profile_picture_url') >= 0 || t.indexOf('profilePictureUrl') >= 0) {
+          var pp = profileFromText(t);
+          if (pp) reportProfile(pp);
+        }
       }
     } catch (e) {}
     return false;
@@ -88,29 +654,6 @@
     scanScripts();
   }
 
-  function headerVal(headers, name) {
-    if (!headers) return null;
-    try { if (typeof headers.get === 'function') return headers.get(name); } catch (e) {}
-    try {
-      if (Array.isArray(headers)) {
-        for (var i = 0; i < headers.length; i++) {
-          if (headers[i] && String(headers[i][0]).toLowerCase() === name) return headers[i][1];
-        }
-        return null;
-      }
-      for (var k in headers) {
-        if (String(k).toLowerCase() === name) return headers[k];
-      }
-    } catch (e) {}
-    return null;
-  }
-
-  // NOTE: never wrap the page's window.fetch from a content script.
-  // In Gecko, a fetch initiated from the content-script realm carries the
-  // extension principal (Origin/Sec-Fetch-Site are not same-origin), so
-  // Muse's auth POSTs (/api/auth/native/restart) came back 403 Forbidden and
-  // the login screen showed "身份验证不可用". Quota is scraped passively
-  // from the DOM and inline Next.js payloads instead.
   var lastRefresh = 0;
   window.__museRefreshUsage = function (force) {
     if (window.__musePaused) return;
@@ -142,92 +685,17 @@
   setTimeout(scanAll, 3000);
   setTimeout(function () { window.__museRefreshUsage(); }, 3500);
 
-  // 自动额度：不修改页面 fetch 请求本身（避免改变请求 principal 影响登录），
-  // 只在页面读取 Response 内容时旁路检查 text()/json()/arrayBuffer() 的结果，
-  // 发现 percentUsed 等字段就上报，实现打开页面即自动显示/更新额度。
-  var quotaResponseHookInstalled = false;
-  function inspectQuotaPayload(data) {
-    if (data == null) return;
-    if (typeof data === 'string') {
-      if (data.length === 0 || data.length > 1000000) return;
-      var pv = parsePercentUsed(data);
-      if (pv !== null) {
-        send(pv);
-        return;
+  if (document.documentElement) {
+    startProbeInjection();
+  } else {
+    document.addEventListener('DOMContentLoaded', startProbeInjection);
+    var bootTimer = setInterval(function () {
+      if (document.documentElement) {
+        clearInterval(bootTimer);
+        startProbeInjection();
       }
-      scanText(data);
-    } else if (typeof data === 'object') {
-      try {
-        var s = JSON.stringify(data);
-        if (s && s.length < 1000000) {
-          var pv2 = parsePercentUsed(s);
-          if (pv2 !== null) {
-            send(pv2);
-            return;
-          }
-          scanText(s);
-        }
-      } catch (e) {}
-    }
+    }, 10);
   }
-  function installQuotaResponseHook() {
-    if (quotaResponseHookInstalled) return;
-    var PAGE = window;
-    try { if (window.wrappedJSObject) PAGE = window.wrappedJSObject; } catch (e) {}
-    var Resp = null;
-    try { Resp = PAGE.Response; } catch (e) {}
-    if (!Resp || !Resp.prototype) return;
-    var proto = Resp.prototype;
-    var methods = ['text', 'json', 'arrayBuffer'];
-    for (var i = 0; i < methods.length; i++) {
-      (function (method) {
-        var key = '__museDockOrig_' + method;
-        try { if (proto[key]) return; } catch (e) { return; }
-        var orig = null;
-        try { orig = proto[method]; } catch (e) {}
-        if (typeof orig !== 'function') return;
-        try { proto[key] = orig; } catch (e) {}
-        var wrapper = function () {
-          var p = orig.apply(this, arguments);
-          try {
-            if (p && typeof p.then === 'function') {
-              p.then(function (v) {
-                try {
-                  var isBuffer = false;
-                  try {
-                    isBuffer = (v && typeof v === 'object' && typeof v.byteLength === 'number' && typeof v !== 'string');
-                  } catch (e) {}
-                  if (isBuffer) {
-                    try {
-                      var bytes = new Uint8Array(v);
-                      var txt = new TextDecoder('utf-8').decode(bytes);
-                      inspectQuotaPayload(txt);
-                    } catch (e) {}
-                  } else {
-                    inspectQuotaPayload(v);
-                  }
-                } catch (e) {}
-              }, function () {});
-            }
-          } catch (e) {}
-          return p;
-        };
-        try {
-          if (typeof exportFunction === 'function') {
-            proto[method] = exportFunction(wrapper, PAGE);
-          } else {
-            proto[method] = wrapper;
-          }
-          quotaResponseHookInstalled = true;
-        } catch (e) {
-          try { proto[method] = wrapper; quotaResponseHookInstalled = true; } catch (e2) {}
-        }
-      })(methods[i]);
-    }
-  }
-  installQuotaResponseHook();
-  setTimeout(installQuotaResponseHook, 800);
-  setTimeout(installQuotaResponseHook, 2500);
 })();
 
 // Navigation shortcuts: poll the native dylib for commands queued by the
