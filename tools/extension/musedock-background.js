@@ -106,4 +106,70 @@
       browser.tabs.onUpdated.addListener(function () { lastOnline = null; checkOnline(); });
     }
   } catch (e) {}
+
+  // Muse 账号资料：后台用扩展 fetch（同源 cookie + 当前 Gecko profile 代理）读
+  // /api/session，把 muse_profile.name / profile_picture_url 报给原生，自动更新
+  // 账号名和头像。
+  var lastProfileSig = '';
+  function findProfileObject(obj, depth) {
+    if (!obj || typeof obj !== 'object' || depth > 6) return null;
+    if (typeof obj.name === 'string' && typeof obj.profile_picture_url === 'string') {
+      return { name: obj.name, avatar: obj.profile_picture_url };
+    }
+    if (typeof obj.display_name === 'string' && typeof obj.profile_pic_url === 'string') {
+      return { name: obj.display_name, avatar: obj.profile_pic_url };
+    }
+    for (var k in obj) {
+      if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
+      var r = findProfileObject(obj[k], depth + 1);
+      if (r) return r;
+    }
+    return null;
+  }
+  function unescapeProfileStr(s) {
+    return String(s).replace(/\\(["\\\/])/g, '$1').replace(/\\u0026/gi, '&').replace(/\\u002F/gi, '/');
+  }
+  function profileFromText(t) {
+    if (!t) return null;
+    try {
+      var p = findProfileObject(JSON.parse(t), 0);
+      if (p) return { name: p.name, avatar: unescapeProfileStr(p.avatar) };
+    } catch (e) {}
+    if (t.indexOf('muse_profile') >= 0 || t.indexOf('profile_picture_url') >= 0) {
+      var i = t.indexOf('muse_profile');
+      var seg = i >= 0 ? t.slice(i, i + 1600) : t.slice(0, 4000);
+      var nm = seg.match(/\\?"name\\?"\s*:\s*\\?"((?:[^"\\]|\\.)*)\\?"/);
+      var av = seg.match(/\\?"profile_picture_url\\?"\s*:\s*\\?"((?:[^"\\]|\\.)*)\\?"/);
+      if (nm && av) {
+        return { name: unescapeProfileStr(nm[1]), avatar: unescapeProfileStr(av[1]) };
+      }
+    }
+    return null;
+  }
+  var profileBusy = false;
+  function checkProfile() {
+    if (profileBusy) return;
+    profileBusy = true;
+    try {
+      fetch('https://muse.ai/api/session', { credentials: 'include', cache: 'no-store', headers: { 'Accept': 'application/json, text/plain, */*' } })
+        .then(function (r) { return r && r.ok ? r.text() : ''; })
+        .then(function (t) {
+          profileBusy = false;
+          var prof = profileFromText(t);
+          if (!prof || !prof.name || !prof.avatar) return;
+          var sig = prof.name + '|' + prof.avatar;
+          if (sig === lastProfileSig) return;
+          lastProfileSig = sig;
+          report('/profile?name=' + encodeURIComponent(prof.name) + '&avatar=' + encodeURIComponent(prof.avatar));
+        }, function () { profileBusy = false; });
+    } catch (e) { profileBusy = false; }
+  }
+  checkProfile();
+  setInterval(checkProfile, 15000);
+  try {
+    if (browser.tabs && browser.tabs.onUpdated) browser.tabs.onUpdated.addListener(function () { setTimeout(checkProfile, 1500); });
+  } catch (e) {}
+  try {
+    if (browser.cookies && browser.cookies.onChanged) browser.cookies.onChanged.addListener(function () { setTimeout(checkProfile, 1500); });
+  } catch (e) {}
 })();

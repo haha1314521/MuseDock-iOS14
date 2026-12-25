@@ -446,12 +446,19 @@ static NSInteger MDClampSlot(NSInteger slot) {
 }
 
 - (NSString *)nameForSlot:(NSInteger)slot {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     NSString *key = [NSString stringWithFormat:@"musedock.name.%ld", (long)slot];
-    NSString *name = [[NSUserDefaults standardUserDefaults] stringForKey:key];
-    if (name.length == 0) {
-        return [NSString stringWithFormat:@"Muse 账号 %ld", (long)slot];
+    NSString *name = [defaults stringForKey:key];
+    if (name.length > 0) {
+        return name;
     }
-    return name;
+    // 未手动改名时，用从 Muse 账号资料 (/api/session) 读到的名称。
+    NSString *autoKey = [NSString stringWithFormat:@"musedock.autoName.%ld", (long)slot];
+    NSString *autoName = [defaults stringForKey:autoKey];
+    if (autoName.length > 0) {
+        return autoName;
+    }
+    return [NSString stringWithFormat:@"Muse 账号 %ld", (long)slot];
 }
 
 - (NSString *)noteForSlot:(NSInteger)slot {
@@ -513,8 +520,13 @@ static NSInteger MDClampSlot(NSInteger slot) {
 
 - (nullable UIImage *)avatarImageForSlot:(NSInteger)slot {
     NSString *path = [self avatarPathForSlot:slot];
-    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
-        return nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:path]) {
+        // 未手动选过头像时，回退到从 Muse 账号资料自动下载的头像。
+        path = [[self slotRootPath:slot] stringByAppendingPathComponent:@"autoavatar.jpg"];
+        if (![fm fileExistsAtPath:path]) {
+            return nil;
+        }
     }
     return [UIImage imageWithContentsOfFile:path];
 }

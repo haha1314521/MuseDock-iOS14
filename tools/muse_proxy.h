@@ -28,6 +28,9 @@ typedef NS_ENUM(NSInteger, MDProxyType) {
 // constructor before GeckoRuntime.main().
 void MDProxyPrepareForSlot(NSString *slotRoot);
 
+// Local loopback CONNECT relay port for the active slot (0 if proxy off).
+uint16_t MDProxyRelayPort(void);
+
 // Tests the proxy in the background (CONNECT/SOCKS5 tunnel to muse.ai:443).
 // completion is called on the main queue.
 void MDProxyTest(MDProxySettings *settings, void (^completion)(BOOL ok, NSString *message, double latencyMs));

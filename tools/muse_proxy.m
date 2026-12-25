@@ -1209,6 +1209,12 @@ static void MDWriteUserJS(NSString *profileDir, uint16_t relayPort) {
     [content writeToFile:userJS atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
+static uint16_t gMDLastRelayPort = 0;
+
+uint16_t MDProxyRelayPort(void) {
+    return gMDLastRelayPort;
+}
+
 void MDProxyPrepareForSlot(NSString *slotRoot) {
     @autoreleasepool {
         // Our pre-created legacy profile must be honored even if the Gecko build
@@ -1234,6 +1240,7 @@ void MDProxyPrepareForSlot(NSString *slotRoot) {
         if (MDStartRelay(cfg, &relayPort) < 0) {
             relayPort = 0;
         }
+        gMDLastRelayPort = relayPort;
         MDWriteUserJS(profileDir, relayPort);
     }
 }

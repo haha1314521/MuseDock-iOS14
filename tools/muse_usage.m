@@ -1,4 +1,5 @@
 #import "muse_usage.h"
+#import "muse_proxy.h"
 
 #import <UIKit/UIKit.h>
 #import <sys/socket.h>
@@ -60,6 +61,56 @@ static void MDPostUsageChanged(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [[NSNotificationCenter defaultCenter] postNotificationName:MDUsageDidChangeNotification object:nil];
     });
+}
+
+static NSString *MDAutoAvatarPath(NSInteger slot) {
+    NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
+    NSString *base = paths.firstObject;
+    if (base.length == 0) {
+        base = [NSTemporaryDirectory() stringByAppendingPathComponent:@"MuseDock"];
+    }
+    return [[[base stringByAppendingPathComponent:@"MuseDock"]
+             stringByAppendingPathComponent:[NSString stringWithFormat:@"slot%ld", (long)slot]]
+            stringByAppendingPathComponent:@"autoavatar.jpg"];
+}
+
+static void MDDownloadAutoAvatarAttempt(NSString *urlString, NSInteger slot, BOOL useProxy);
+
+static void MDDownloadAutoAvatar(NSString *urlString, NSInteger slot) {
+    MDDownloadAutoAvatarAttempt(urlString, slot, YES);
+}
+
+static void MDDownloadAutoAvatarAttempt(NSString *urlString, NSInteger slot, BOOL useProxy) {
+    NSURL *url = [NSURL URLWithString:urlString ?: @""];
+    if (!url) return;
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    uint16_t relay = MDProxyRelayPort();
+    if (useProxy && relay > 0) {
+        cfg.connectionProxyDictionary = @{
+            @"HTTPEnable": @YES, @"HTTPProxy": @"127.0.0.1", @"HTTPPort": @(relay),
+            @"HTTPSEnable": @YES, @"HTTPSProxy": @"127.0.0.1", @"HTTPSPort": @(relay)
+        };
+    }
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg];
+    [[session dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if ((!data || data.length == 0) && useProxy && relay > 0) {
+            MDDownloadAutoAvatarAttempt(urlString, slot, NO);
+            return;
+        }
+        if (!data || data.length == 0) return;
+        UIImage *image = [UIImage imageWithData:data];
+        if (!image) return;
+        NSData *jpg = UIImageJPEGRepresentation(image, 0.86);
+        if (!jpg) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSString *path = MDAutoAvatarPath(slot);
+            [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
+                                      withIntermediateDirectories:YES attributes:nil error:nil];
+            if ([jpg writeToFile:path atomically:YES]) {
+                MDPostUsageChanged();
+            }
+        });
+    }] resume];
 }
 
 static void MDHandleControlClient(int fd) {
@@ -169,6 +220,33 @@ static void MDHandleControlClient(int fd) {
                 statusReason = @"Bad Request";
                 body = @"bad online value";
             }
+        } else if ([path isEqualToString:@"/profile"]) {
+            NSString *name = params[@"name"];
+            NSString *avatar = params[@"avatar"];
+            NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+            BOOL didChange = NO;
+            if (name.length > 0) {
+                NSString *key = [NSString stringWithFormat:@"musedock.autoName.%ld", (long)gMDActiveSlot];
+                if (![[defaults stringForKey:key] isEqualToString:name]) {
+                    [defaults setObject:name forKey:key];
+                    didChange = YES;
+                }
+            }
+            if (avatar.length > 0) {
+                NSString *key = [NSString stringWithFormat:@"musedock.autoAvatarURL.%ld", (long)gMDActiveSlot];
+                if (![[defaults stringForKey:key] isEqualToString:avatar]) {
+                    [defaults setObject:avatar forKey:key];
+                    MDDownloadAutoAvatar(avatar, gMDActiveSlot);
+                    didChange = YES;
+                }
+            }
+            if (didChange) {
+                [defaults synchronize];
+                changed = YES;
+            }
+            statusCode = 204;
+            statusReason = @"No Content";
+            body = @"";
         } else if ([path isEqualToString:@"/command"]) {
             NSString *command = MDTakePendingCommand();
             if (command.length > 0) {
