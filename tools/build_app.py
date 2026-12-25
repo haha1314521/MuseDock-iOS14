@@ -30,6 +30,15 @@ DYLIB_NAME = "libMuseDock.dylib"
 DYLIB_REL = APP + "/Frameworks/" + DYLIB_NAME
 DYLIB_LOAD = "@executable_path/Frameworks/" + DYLIB_NAME
 RELAUNCH_HELPER_REL = APP + "/muse-relaunch-helper"
+XUL_REL = APP + "/Frameworks/XUL"
+GV_FW = APP + "/Frameworks/GeckoView.framework/Frameworks"
+LITE_PRUNE_PREFIXES = (
+    GV_FW + "/chrome/devtools/",
+    GV_FW + "/chrome/devtools-startup/",
+    GV_FW + "/chrome/remote/",
+)
+HYPHENATION_PREFIX = GV_FW + "/hyphenation/"
+HYPHENATION_KEEP = ("hyph_en_US.hyf",)
 READER_EXT_DIR = APP + "/Frameworks/GeckoView.framework/Frameworks/extensions/readerview"
 READER_MANIFEST = READER_EXT_DIR + "/manifest.json"
 HELPER_DIR_LOCAL = Path(__file__).resolve().parent / "extension"
@@ -45,8 +54,8 @@ def patch_main_plist(raw, bundle_id, display):
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
     data["CFBundleName"] = "Muse"
-    data["CFBundleShortVersionString"] = "3.0.9"
-    data["CFBundleVersion"] = "18"
+    data["CFBundleShortVersionString"] = "3.1.0"
+    data["CFBundleVersion"] = "19"
     data["NSPhotoLibraryUsageDescription"] = "选择账号头像需要访问相册。"
     # Use the bundled PNG icon files (Muse plush avatar) instead of the old
     # AppIcon entry inside Reynard's Assets.car.
@@ -84,8 +93,8 @@ def patch_extension_plist(raw, bundle_id, display):
     data = plistlib.loads(raw)
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
-    data["CFBundleShortVersionString"] = "3.0.9"
-    data["CFBundleVersion"] = "18"
+    data["CFBundleShortVersionString"] = "3.1.0"
+    data["CFBundleVersion"] = "19"
     return plistlib.dumps(data, fmt=fmt, sort_keys=False)
 
 
@@ -130,6 +139,7 @@ def main():
     parser.add_argument("--output-name", default="Muse.ipa")
     parser.add_argument("--ldid", default="ldid")
     parser.add_argument("--skip-sign", action="store_true", help="only for local structural testing")
+    parser.add_argument("--lite", action="store_true", help="strip Gecko debug symbols and prune unused language/devtools resources")
     parser.add_argument("--workdir", default=None, help="optional ASCII temp dir for LIEF")
     args = parser.parse_args()
 
@@ -218,6 +228,8 @@ def main():
 
             icon_new = {}
             for icon_path in sorted(ICON_DIR_LOCAL.glob("AppIcon*.png")):
+                if args.lite and icon_path.name == "AppIcon1024.png":
+                    continue
                 rel = APP + "/" + icon_path.name
                 data = icon_path.read_bytes()
                 if rel in names:
@@ -225,10 +237,29 @@ def main():
                 else:
                     icon_new[rel] = data
 
+            if args.lite:
+                # XUL is a 218MB Mach-O whose __LINKEDIT carries ~1M local/debug
+                # symbols not needed at runtime. Stripping just the non-global
+                # symbols shrinks the IPA by several MB without removing code.
+                xul_path = td_path / "XUL"
+                xul_path.write_bytes(zin.read(XUL_REL))
+                before = xul_path.stat().st_size
+                subprocess.run(["xcrun", "strip", "-x", "-S", str(xul_path)], check=True)
+                subprocess.run([ldid, "-S", str(xul_path)], check=True)
+                modified[XUL_REL] = xul_path.read_bytes()
+                print(f"  [lite] XUL {before / 1e6:.1f} MB -> {len(modified[XUL_REL]) / 1e6:.1f} MB (stripped + ldid)")
+
             out_path = out_dir / args.output_name
-            with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zout:
+            with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=9) as zout:
                 for info in zin.infolist():
                     name = info.filename
+                    if args.lite:
+                        if name == APP + "/AppIcon1024.png":
+                            continue
+                        if any(name.startswith(p) for p in LITE_PRUNE_PREFIXES):
+                            continue
+                        if name.startswith(HYPHENATION_PREFIX) and name != HYPHENATION_PREFIX and not name.endswith(HYPHENATION_KEEP):
+                            continue
                     payload = modified.get(name)
                     if payload is None:
                         payload = zin.read(name)
