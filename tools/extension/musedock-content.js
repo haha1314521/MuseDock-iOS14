@@ -141,6 +141,93 @@
   setTimeout(scanAll, 1200);
   setTimeout(scanAll, 3000);
   setTimeout(function () { window.__museRefreshUsage(); }, 3500);
+
+  // 自动额度：不修改页面 fetch 请求本身（避免改变请求 principal 影响登录），
+  // 只在页面读取 Response 内容时旁路检查 text()/json()/arrayBuffer() 的结果，
+  // 发现 percentUsed 等字段就上报，实现打开页面即自动显示/更新额度。
+  var quotaResponseHookInstalled = false;
+  function inspectQuotaPayload(data) {
+    if (data == null) return;
+    if (typeof data === 'string') {
+      if (data.length === 0 || data.length > 1000000) return;
+      var pv = parsePercentUsed(data);
+      if (pv !== null) {
+        send(pv);
+        return;
+      }
+      scanText(data);
+    } else if (typeof data === 'object') {
+      try {
+        var s = JSON.stringify(data);
+        if (s && s.length < 1000000) {
+          var pv2 = parsePercentUsed(s);
+          if (pv2 !== null) {
+            send(pv2);
+            return;
+          }
+          scanText(s);
+        }
+      } catch (e) {}
+    }
+  }
+  function installQuotaResponseHook() {
+    if (quotaResponseHookInstalled) return;
+    var PAGE = window;
+    try { if (window.wrappedJSObject) PAGE = window.wrappedJSObject; } catch (e) {}
+    var Resp = null;
+    try { Resp = PAGE.Response; } catch (e) {}
+    if (!Resp || !Resp.prototype) return;
+    var proto = Resp.prototype;
+    var methods = ['text', 'json', 'arrayBuffer'];
+    for (var i = 0; i < methods.length; i++) {
+      (function (method) {
+        var key = '__museDockOrig_' + method;
+        try { if (proto[key]) return; } catch (e) { return; }
+        var orig = null;
+        try { orig = proto[method]; } catch (e) {}
+        if (typeof orig !== 'function') return;
+        try { proto[key] = orig; } catch (e) {}
+        var wrapper = function () {
+          var p = orig.apply(this, arguments);
+          try {
+            if (p && typeof p.then === 'function') {
+              p.then(function (v) {
+                try {
+                  var isBuffer = false;
+                  try {
+                    isBuffer = (v && typeof v === 'object' && typeof v.byteLength === 'number' && typeof v !== 'string');
+                  } catch (e) {}
+                  if (isBuffer) {
+                    try {
+                      var bytes = new Uint8Array(v);
+                      var txt = new TextDecoder('utf-8').decode(bytes);
+                      inspectQuotaPayload(txt);
+                    } catch (e) {}
+                  } else {
+                    inspectQuotaPayload(v);
+                  }
+                } catch (e) {}
+              }, function () {});
+            }
+          } catch (e) {}
+          return p;
+        };
+        try {
+          if (typeof exportFunction === 'function') {
+            proto[method] = exportFunction(wrapper, PAGE);
+          } else {
+            proto[method] = wrapper;
+          }
+          quotaResponseHookInstalled = true;
+        } catch (e) {
+          try { proto[method] = wrapper; quotaResponseHookInstalled = true; } catch (e2) {}
+        }
+      })(methods[i]);
+    }
+  }
+  installQuotaResponseHook();
+  setTimeout(installQuotaResponseHook, 800);
+  setTimeout(installQuotaResponseHook, 2500);
 })();
 
 // Navigation shortcuts: poll the native dylib for commands queued by the
