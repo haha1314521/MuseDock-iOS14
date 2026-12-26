@@ -78,18 +78,6 @@ static id MDDefaultWorkspace(void) {
     return nil;
 }
 
-static BOOL MDWaitForNewProcess(NSString *bundleID, pid_t oldPID, int maxMilliseconds) {
-    int waited = 0;
-    while (waited < maxMilliseconds) {
-        pid_t pid = MDProcessIDForBundle(bundleID);
-        if (pid > 0 && pid != oldPID) {
-            return YES;
-        }
-        usleep(30000);
-        waited += 30;
-    }
-    return NO;
-}
 
 static BOOL MDLaunchViaSBS(NSString *bundleID) {
     void *sbs = MDSpringBoardServices();
@@ -215,32 +203,32 @@ int main(int argc, char *argv[]) {
         MDWriteLog([NSString stringWithFormat:@"helper: old app gone ppid=%d", currentParent]);
         usleep(30000);
 
+        // NOTE: SBSProcessIDForDisplayIdentifier / LaunchServices PID lookups
+        // are unreliable on iOS 14 here (they kept returning 0 even after the
+        // app was already running after SBSLaunch err=0). The old loop therefore
+        // fired SBS + Workspace + musedock:// every ~1.5s for 8 attempts, waking
+        // and re-activating the just-launched app over and over (looked like
+        // repeated launches / much slower account switches). Trust the launch
+        // call result itself and invoke exactly one mechanism once.
         BOOL launched = NO;
-        for (int attempt = 0; attempt < 8 && !launched; attempt++) {
-            MDWriteLog([NSString stringWithFormat:@"helper: attempt=%d", attempt]);
+        MDWriteLog(@"helper: attempt=0");
 
-            if (MDLaunchViaSBS(bundleID) && MDWaitForNewProcess(bundleID, appPID, 600)) {
-                MDWriteLog(@"helper: launched via SBS");
-                launched = YES;
-                break;
-            }
-
-            if (MDLaunchViaWorkspace(bundleID) && MDWaitForNewProcess(bundleID, appPID, 600)) {
-                MDWriteLog(@"helper: launched via workspace");
-                launched = YES;
-                break;
-            }
-
-            if (MDLaunchViaURL(urlScheme) && MDWaitForNewProcess(bundleID, appPID, 600)) {
-                MDWriteLog(@"helper: launched via URL");
-                launched = YES;
-                break;
-            }
-
-            usleep(150000);
+        if (MDLaunchViaSBS(bundleID)) {
+            MDWriteLog(@"helper: launched via SBS (accepted)");
+            launched = YES;
+        } else if (MDLaunchViaWorkspace(bundleID)) {
+            MDWriteLog(@"helper: launched via workspace");
+            launched = YES;
+        } else if (MDLaunchViaURL(urlScheme)) {
+            MDWriteLog(@"helper: launched via URL");
+            launched = YES;
+        } else {
+            MDWriteLog(@"helper: all launch methods failed");
         }
+
         MDWriteLog([NSString stringWithFormat:@"helper: done launched=%d", launched]);
-        usleep(30000);
+        // Give SpringBoard time to consume the launch request before helper exits.
+        usleep(150000);
     }
     return 0;
 }

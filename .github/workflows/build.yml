@@ -74,7 +74,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.2.3
+          tag_name: v3.2.4
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -110,6 +110,7 @@ jobs:
             - v3.1.10 展开账号栏跟随悬浮球位置：clusterTop=ballCenter.y-25 并限制在安全区（上下留4pt），不再固定跳到顶部；收起后球仍在拖动位置；导航设置按钮与展开栏同步垂直居中。
             - v3.1.11 悬浮球可继续上移直至屏幕最顶部（clamped minY=half，允许进入状态栏区域）；展开账号栏跟随球当前位置不再固定顶部。
             - v3.1.12 额度自动显示/更新：不覆盖页面 fetch 请求（避免再触发登录 403），改为在页面世界旁路包 Response.prototype.text/json/arrayBuffer（exportFunction），页面读取接口/服务端响应时直接扫描 percentUsed 字段并上报原生 /usage；打开页面加载数据即更新额度，不再要先点 Muse 设置页。
+            - v3.2.4 修复切号加载 19 秒/反复激活：诊断日志显示新进程已运行后，重开助手仍因 SBSProcessIDForDisplayIdentifier/LS PID 查询恒返回 0 而把 SBS + Workspace + musedock:// 重试 8 轮（每次唤醒刚启动的 App，导致 page ready after 19.10s）。助手改为信任 SBSLaunchApplicationWithIdentifier err=0，只启动一次、等待 150ms 后退出；失败才依次回退 Workspace/URL，不再轮询 PID/重复拉起。
             - v3.2.3 回滚 v3.2.2 的 manifest MAIN world 注入（会导致页面加载不出并出现后台后反复启动）；恢复 v3.2.1 的 readerview 注入与启动流程，仅保留版本号更新与诊断标签，先保证 App 正常打开。
             - v3.2.1 额度自动发现修复账号2不显示：从已登录页 HTML 的 Next chunk 中查找设置模块的 fetchSubscriptionAction action ID（force-cache 复用已加载 chunk、不重复下载），用 [{includeAgreement:true}] + Next-Action/Accept/Sec-Fetch 同源 fetch 重放 POST / 拿到并解析 percentUsed；不再依赖先点设置学到 action，成功后把 action 跨账号写回原生共享。修复设置页因额度/资料通知 reloadData 后滚动位置跳回顶部（reloadSettingsPreservingScroll 保留 contentOffset）。重开助手轮询再缩短（旧进程退出检测 30ms、拉起进程探测 30ms、退出等待 30ms）；新增诊断日志（自动重开/额度发现/刷新/设置）。
 
