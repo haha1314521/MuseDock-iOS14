@@ -728,8 +728,9 @@ static void MDResetUnopenedSlotProfile(NSInteger slot) {
         return;
     }
     NSString *stamp = [NSString stringWithFormat:@"%.0f", CFAbsoluteTimeGetCurrent() * 1000.0];
-    NSString *dataBackup = [dataRoot stringByAppendingPathExtension:@"musedock-reset-" + stamp];
-    NSString *localBackup = [localRoot stringByAppendingPathExtension:@"musedock-reset-" + stamp];
+    NSString *suffix = [@"musedock-reset-" stringByAppendingString:stamp];
+    NSString *dataBackup = [dataRoot stringByAppendingPathExtension:suffix];
+    NSString *localBackup = [localRoot stringByAppendingPathExtension:suffix];
     BOOL movedData = NO;
     if ([fm fileExistsAtPath:dataRoot] && [fm moveItemAtPath:dataRoot toPath:dataBackup error:nil]) {
         movedData = YES;
