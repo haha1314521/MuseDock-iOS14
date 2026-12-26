@@ -1028,6 +1028,10 @@ static void MDPrepareSlot(NSInteger slot) {
 
 @implementation MDPassThroughView
 
+- (BOOL)isOpaque {
+    return NO;
+}
+
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
     return hit == self ? nil : hit;
@@ -4337,8 +4341,16 @@ static void MDInstallOverlay(void) {
     gMDOverlayWindow.frame = scene.coordinateSpace.bounds;
     gMDOverlayWindow.windowLevel = UIWindowLevelAlert + 1.0;
     gMDOverlayWindow.backgroundColor = [UIColor clearColor];
+    // A clear UIWindow still defaults to opaque=YES; camera photo review
+    // (UIImagePickerController preview) renders in the main window below our
+    // Alert+1 overlay and appeared pure black. Fully non-opaque overlay.
+    gMDOverlayWindow.opaque = NO;
+    gMDOverlayWindow.layer.opaque = NO;
     gMDRootController = [[MDRootController alloc] init];
     gMDOverlayWindow.rootViewController = gMDRootController;
+    gMDRootController.view.opaque = NO;
+    gMDRootController.view.backgroundColor = [UIColor clearColor];
+    gMDRootController.view.layer.opaque = NO;
     gMDOverlayWindow.hidden = NO;
     MDEnsureMainReynardWindowIsKey();
     MDApplyStoredAppearance();

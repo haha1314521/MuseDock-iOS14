@@ -6,7 +6,7 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 最新版本
 
-- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.4.3
+- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.4.4
 - 安装包：`Muse.ipa`（约 92 MB，bundle id `com.haha1314521.musedock`，可直接覆盖旧版安装，账号数据保留）
 
 ## 功能
@@ -46,6 +46,7 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 版本要点
 
+- **v3.4.4**：修复拍照确认页预览纯黑（悬浮窗非不透明导致盖住相机预览层），保留代理冲突弹窗。
 - **v3.4.3**：加载超过 12 秒弹窗提示手机全局代理与 MuseDock 内置代理冲突；修复「重新加载」不生效。
 - **v3.4.2**：含删除清理加固+诊断日志，版本号修正为 3.4.2/build52（v3.4.1 误带 3.4.0/50）。
 - **v3.4.1**：删除账号清理加固：sweep 全部 `musedock.*.<slot>` 键、删除残留 slot 目录（失败重试并记日志）、清理指向被删槽的 AppData 软链与 legacy-AppData-<slot>。
