@@ -18,6 +18,8 @@
     return tryNext();
   }
 
+  report('/diag?msg=' + encodeURIComponent('bg ready'));
+
   function nativeGet(path) {
     var i = 0;
     function tryNext() {

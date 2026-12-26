@@ -7,6 +7,10 @@
   if (!/(^|\.)muse\.ai$/i.test(location.hostname)) return;
   if (window.__museDockUsageProbe) return;
   window.__museDockUsageProbe = true;
+  try {
+    var diagStart = browser.runtime.sendMessage({ type: 'musedock-diag', msg: 'content start ' + location.hostname });
+    if (diagStart && diagStart.catch) diagStart.catch(function () {});
+  } catch (e) {}
 
   var lastSentValue = -1, lastSentAt = 0;
   function send(v) {
