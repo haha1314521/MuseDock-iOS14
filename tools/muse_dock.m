@@ -1421,9 +1421,7 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"退出并切换" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [store setActiveSlot:slot];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            MDRelaunchApplication();
-        });
+        MDRelaunchApplication();
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -1456,9 +1454,7 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
             return;
         }
         [store setActiveSlot:added];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            MDRelaunchApplication();
-        });
+        MDRelaunchApplication();
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -2878,9 +2874,7 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
             return;
         }
         [store setActiveSlot:added];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            MDRelaunchApplication();
-        });
+        MDRelaunchApplication();
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -3066,7 +3060,7 @@ static void MDScheduleInitialURL(void);
 - (void)beginLoadingOverlay {
     self.loadingFinished = NO;
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf || strongSelf.loadingFinished) {
             return;
@@ -3076,13 +3070,13 @@ static void MDScheduleInitialURL(void);
             return;
         }
         strongSelf.loadingOverlay.hidden = NO;
-        [UIView animateWithDuration:0.2 animations:^{
+        [UIView animateWithDuration:0.12 animations:^{
             strongSelf.loadingOverlay.alpha = 1.0;
         }];
     });
     [self.loadingTimer invalidate];
     if (!self.loadingTimer) {
-        self.loadingTimer = [NSTimer timerWithTimeInterval:0.1
+        self.loadingTimer = [NSTimer timerWithTimeInterval:0.04
                                                    repeats:YES
                                                      block:^(NSTimer *timer) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
@@ -3144,7 +3138,7 @@ static void MDScheduleInitialURL(void);
         [overlay removeFromSuperview];
         return;
     }
-    [UIView animateWithDuration:0.15 animations:^{
+    [UIView animateWithDuration:0.08 animations:^{
         overlay.alpha = 0.0;
     } completion:^(BOOL finished) {
         [overlay removeFromSuperview];
@@ -3707,9 +3701,7 @@ static UIColor *MDRemainingColor(double remaining) {
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"退出并切换" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [store setActiveSlot:slot];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            MDRelaunchApplication();
-        });
+        MDRelaunchApplication();
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -3742,9 +3734,7 @@ static UIColor *MDRemainingColor(double remaining) {
             return;
         }
         [store setActiveSlot:added];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            MDRelaunchApplication();
-        });
+        MDRelaunchApplication();
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -3876,7 +3866,7 @@ static void MDTryTriggerMuseTab(NSInteger attempt, NSInteger readyPolls) {
     SEL selector = NSSelectorFromString(@"newTabKeyCommand:");
     if (!browserVC || browserVC.presentedViewController || ![browserVC respondsToSelector:selector]) {
         if (readyPolls < 100) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 MDTryTriggerMuseTab(attempt, readyPolls + 1);
             });
         } else {
@@ -3914,7 +3904,7 @@ static void MDScheduleInitialURL(void) {
     gMDBootstrapBaseline = CFAbsoluteTimeGetCurrent();
     // Start opening Muse as soon as the browser view controller is ready
     // instead of always burning a fixed 1.2s on every first account open.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.01 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         MDTryTriggerMuseTab(0, 0);
     });
 }
