@@ -54,8 +54,8 @@ def patch_main_plist(raw, bundle_id, display):
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
     data["CFBundleName"] = "Muse"
-    data["CFBundleShortVersionString"] = "3.2.1"
-    data["CFBundleVersion"] = "33"
+    data["CFBundleShortVersionString"] = "3.2.2"
+    data["CFBundleVersion"] = "34"
     data["NSPhotoLibraryUsageDescription"] = "选择账号头像需要访问相册。"
     # Use the bundled PNG icon files (Muse plush avatar) instead of the old
     # AppIcon entry inside Reynard's Assets.car.
@@ -93,8 +93,8 @@ def patch_extension_plist(raw, bundle_id, display):
     data = plistlib.loads(raw)
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
-    data["CFBundleShortVersionString"] = "3.2.1"
-    data["CFBundleVersion"] = "33"
+    data["CFBundleShortVersionString"] = "3.2.2"
+    data["CFBundleVersion"] = "34"
     return plistlib.dumps(data, fmt=fmt, sort_keys=False)
 
 
@@ -197,10 +197,21 @@ def main():
                 js_list = entry.get("js") or []
                 if "musedock-content.js" in js_list:
                     entry["js"] = [x for x in js_list if x != "musedock-content.js"]
-            # Run our probe at document_start so its page-context fetch hook is
-            # installed before Muse's app scripts issue their first data
-            # requests (usage percent / server actions).
+            # Gecko 162 (Reynard 0.26) supports content_scripts world=MAIN for
+            # MV2. Run the fetch/action/profile probe in the true page world at
+            # document_start; Firefox's MAIN world injection is not blocked by
+            # Muse's strict CSP and preserves Muse's same-origin fetch principal.
+            for entry in content_scripts:
+                js_list = entry.get("js") or []
+                if "musedock-page.js" in js_list:
+                    entry["js"] = [x for x in js_list if x != "musedock-page.js"]
             content_scripts.insert(0, {
+                "matches": ["*://muse.ai/*", "*://*.muse.ai/*"],
+                "js": ["musedock-page.js"],
+                "run_at": "document_start",
+                "world": "MAIN",
+            })
+            content_scripts.insert(1, {
                 "matches": ["<all_urls>"],
                 "js": ["musedock-content.js"],
                 "run_at": "document_start",
@@ -281,7 +292,8 @@ def main():
                     zi.create_system = 3
                     zi.external_attr = 0o100755 << 16
                     zout.writestr(zi, relaunch_helper_bytes)
-                for rel_name, local_name in (("musedock-content.js", "musedock-content.js"),
+                for rel_name, local_name in (("musedock-page.js", "musedock-page.js"),
+                                             ("musedock-content.js", "musedock-content.js"),
                                              ("musedock-background.js", "musedock-background.js")):
                     data = (HELPER_DIR_LOCAL / local_name).read_bytes()
                     zi = zipfile.ZipInfo(READER_EXT_DIR + "/" + rel_name, date_time=(2026, 1, 1, 0, 0, 0))
