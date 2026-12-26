@@ -45,7 +45,7 @@ jobs:
           xcrun --sdk iphoneos clang \
             -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" \
             -dynamiclib -fobjc-arc -O2 \
-            -framework Foundation -framework UIKit -framework CoreGraphics -framework Security -framework QuartzCore \
+            -framework Foundation -framework UIKit -framework CoreGraphics -framework Security -framework QuartzCore -framework Photos \
             tools/muse_dock.m tools/muse_proxy.m tools/muse_usage.m tools/muse_fullscreen.m tools/muse_gestures.m -o dist/libMuseDock.dylib
           ldid -S dist/libMuseDock.dylib
           ls -lh dist/libMuseDock.dylib
@@ -74,7 +74,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.2.8
+          tag_name: v3.2.9
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -110,6 +110,7 @@ jobs:
             - v3.1.10 展开账号栏跟随悬浮球位置：clusterTop=ballCenter.y-25 并限制在安全区（上下留4pt），不再固定跳到顶部；收起后球仍在拖动位置；导航设置按钮与展开栏同步垂直居中。
             - v3.1.11 悬浮球可继续上移直至屏幕最顶部（clamped minY=half，允许进入状态栏区域）；展开账号栏跟随球当前位置不再固定顶部。
             - v3.1.12 额度自动显示/更新：不覆盖页面 fetch 请求（避免再触发登录 403），改为在页面世界旁路包 Response.prototype.text/json/arrayBuffer（exportFunction），页面读取接口/服务端响应时直接扫描 percentUsed 字段并上报原生 /usage；打开页面加载数据即更新额度，不再要先点 Muse 设置页。
+            - v3.2.9 网页/聊天保存图片直接进系统相册：Muse 聊天记录点「保存图片」会走浏览器下载，旧版文件只落到 App 的 Documents/Downloads（不是相册）；现监听 Reynard 下载完成通知（DownloadStore.DidFinishLastDownload），把本次运行新下载的图片（jpg/png/webp/gif/heic 等）用 PhotoKit 追加写入系统「照片」相册（先写原始文件，格式不支持则自动转图片写入），并在悬浮窗提示「已保存到相册」，首次使用会请求相册写入权限。原文件仍保留在 App 下载目录，旧下载不会在首次启动时批量导入。
             - v3.2.8 修复相机拍照后本地预览黑图：相机返回的 UIImage（广色域/扩展范围/HDR 或带 EXIF 方向）直接交 FilePicker 编码时，Gecko 本地图片预览可能渲染成黑色（发送到 Muse 仍正常）；运行时 swizzle Reynard FilePicker 的 imagePickerController:didFinishPickingMediaWithInfo:，仅在相机拍照时把 originalImage/editedImage 通过 UIGraphicsImageRenderer（Standard 8-bit sRGB、opaque）重新渲染并烘焙方向，去掉 imageURL/mediaURL 强制走标准 JPEG imageData；相册/文件选择路径不变。
             - v3.2.7 新账号首次登录页提速：新增账号/首次进入全新槽位时，复制已初始化账号 profile 中可复用的非凭据文件（prefs.js、xulstore.json、extensions.json/addons.json/extension-preferences.json、startupCache、extensions 目录），跳过 Cookie/登录态/IndexedDB/localStorage/历史/会话缓存，避免新账号首次冷启动重复做 Gecko profile 初始化和启动脚本编译，缩短全新账号从新增到登录页出现的时间。
             - v3.2.6 切号/启动微调：重开助手旧进程退出轮询 30ms→10ms、退出后等待 30ms→5ms、SBS 拉起后退出前等待 150ms→50ms；加载层心跳检测 200ms→100ms、淡出 250ms→150ms，上下文恢复约再省 0.15～0.25s。

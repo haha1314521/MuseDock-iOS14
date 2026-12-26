@@ -129,6 +129,10 @@ static void MDShowHUD(NSString *text) {
     });
 }
 
+void MDShowToast(NSString *text) {
+    MDShowHUD(text);
+}
+
 static void MDPerformNavigation(MDNavAction action) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{

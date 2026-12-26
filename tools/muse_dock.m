@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#import <Photos/Photos.h>
 #import <sys/stat.h>
 #import <unistd.h>
 #import <math.h>
@@ -11,6 +12,7 @@
 #import "muse_proxy.h"
 #import "muse_usage.h"
 #import "muse_fullscreen.h"
+#import "muse_gestures.h"
 
 // Single-app Muse multi-account support for Reynard (Gecko) on iOS 14+.
 //
@@ -3896,9 +3898,222 @@ static void MDInstallCameraPhotoNormalizer(void) {
     MDLogRelaunch([NSString stringWithFormat:@"camera: FilePicker normalizer installed cls=%s", class_getName(pickerClass)]);
 }
 
+static BOOL gMDDownloadPhotoObserverInstalled = NO;
+static BOOL gMDPhotoAuthRequestInFlight = NO;
+static BOOL gMDPhotoDeniedToastShown = NO;
+static NSMutableSet *gMDSavingPhotoPaths = nil;
+
+static BOOL MDIsDownloadedImageName(NSString *name) {
+    NSString *ext = name.pathExtension.lowercaseString;
+    static NSSet *extensions = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        extensions = [NSSet setWithObjects:@"jpg", @"jpeg", @"png", @"webp", @"gif",
+                      @"heic", @"heif", @"bmp", @"tif", @"tiff", nil];
+    });
+    return [extensions containsObject:ext];
+}
+
+static NSDictionary *MDDownloadSavedPhotosMap(void) {
+    id value = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"musedock.downloadSavedPhotos"];
+    return [value isKindOfClass:[NSDictionary class]] ? value : @{};
+}
+
+static void MDMarkDownloadSavedToPhotos(NSString *name, unsigned long long size) {
+    NSMutableDictionary *map = [MDDownloadSavedPhotosMap() mutableCopy];
+    map[name] = @(size);
+    if (map.count > 400) {
+        NSArray *keys = [map keysSortedByValueUsingComparator:^NSComparisonResult(id a, id b) {
+            return [a compare:b];
+        }];
+        for (NSUInteger i = 0; i + 200 < keys.count; i++) {
+            [map removeObjectForKey:keys[i]];
+        }
+    }
+    [[NSUserDefaults standardUserDefaults] setObject:map forKey:@"musedock.downloadSavedPhotos"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+}
+
+static void MDPhotoLibrarySaveSucceeded(NSString *fileName, NSString *path, unsigned long long size) {
+    if (gMDSavingPhotoPaths) {
+        [gMDSavingPhotoPaths removeObject:path];
+    }
+    MDMarkDownloadSavedToPhotos(fileName, size);
+    MDLogRelaunch([NSString stringWithFormat:@"download-save: saved %@ to Photos", fileName]);
+    MDShowToast(@"已保存到相册");
+}
+
+static void MDPhotoLibrarySaveFailed(NSString *path, NSString *message) {
+    if (gMDSavingPhotoPaths) {
+        [gMDSavingPhotoPaths removeObject:path];
+    }
+    MDLogRelaunch([NSString stringWithFormat:@"download-save: failed %@ (%@)", path.lastPathComponent, message]);
+    MDShowToast(@"保存到相册失败");
+}
+
+static void MDSaveImageFileToPhotos(NSString *path, NSString *fileName, unsigned long long size) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MDSaveImageFileToPhotos(path, fileName, size);
+        });
+        return;
+    }
+    if (!gMDSavingPhotoPaths) {
+        gMDSavingPhotoPaths = [NSMutableSet set];
+    }
+    if ([gMDSavingPhotoPaths containsObject:path]) {
+        return;
+    }
+    [gMDSavingPhotoPaths addObject:path];
+
+    NSURL *fileURL = [NSURL fileURLWithPath:path];
+    [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
+        PHAssetCreationRequest *request = [PHAssetCreationRequest creationRequestForAsset];
+        PHAssetResourceCreationOptions *options = [[PHAssetResourceCreationOptions alloc] init];
+        options.originalFilename = fileName;
+        [request addResourceWithType:PHAssetResourceTypePhoto fileURL:fileURL options:options];
+    } completionHandler:^(BOOL success, NSError *error) {
+        if (success) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                MDPhotoLibrarySaveSucceeded(fileName, path, size);
+            });
+            return;
+        }
+        // Some formats (e.g. WebP/GIF variants) cannot be added as original
+        // resources on iOS 14; decode with UIImage and save the bitmap instead.
+        UIImage *image = [UIImage imageWithContentsOfFile:path];
+        if (!image) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                MDPhotoLibrarySaveFailed(path, error.localizedDescription ?: @"decode failed");
+            });
+            return;
+        }
+        [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
+            [PHAssetChangeRequest creationRequestForAssetFromImage:image];
+        } completionHandler:^(BOOL imageSuccess, NSError *imageError) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (imageSuccess) {
+                    MDPhotoLibrarySaveSucceeded(fileName, path, size);
+                } else {
+                    MDPhotoLibrarySaveFailed(path, imageError.localizedDescription ?: @"photo library error");
+                }
+            });
+        }];
+    }];
+}
+
+static void MDScanDownloadedImagesToPhotos(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MDScanDownloadedImagesToPhotos();
+        });
+        return;
+    }
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    if (documents.length == 0) {
+        return;
+    }
+    NSString *downloadsDir = [documents stringByAppendingPathComponent:@"Downloads"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:downloadsDir error:nil];
+    if (names.count == 0) {
+        return;
+    }
+    NSDictionary *savedMap = MDDownloadSavedPhotosMap();
+    NSMutableArray<NSDictionary *> *pending = [NSMutableArray array];
+    for (NSString *name in names) {
+        if (!MDIsDownloadedImageName(name)) {
+            continue;
+        }
+        NSString *path = [downloadsDir stringByAppendingPathComponent:name];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+        if (!attrs) {
+            continue;
+        }
+        unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
+        if (size == 0) {
+            continue;
+        }
+        NSDate *modified = attrs[NSFileModificationDate];
+        // Only import files downloaded while this process is running; do not
+        // dump older Downloads into Photos on first launch/update.
+        if (!modified || modified.timeIntervalSinceReferenceDate < gMDProcessStartTime - 1.5) {
+            continue;
+        }
+        NSNumber *savedSize = savedMap[name];
+        if ([savedSize isKindOfClass:[NSNumber class]] && savedSize.unsignedLongLongValue == size) {
+            continue;
+        }
+        [pending addObject:@{@"path": path, @"name": name, @"size": @(size), @"mtime": modified ?: [NSDate date]}];
+    }
+    if (pending.count == 0) {
+        return;
+    }
+    [pending sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"mtime"] compare:b[@"mtime"]];
+    }];
+
+    if (@available(iOS 14.0, *)) {
+        PHAuthorizationStatus status = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelAddOnly];
+        if (status == PHAuthorizationStatusNotDetermined) {
+            if (gMDPhotoAuthRequestInFlight) {
+                return;
+            }
+            gMDPhotoAuthRequestInFlight = YES;
+            [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly
+                                                      handler:^(PHAuthorizationStatus newStatus) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    gMDPhotoAuthRequestInFlight = NO;
+                    MDScanDownloadedImagesToPhotos();
+                });
+            }];
+            return;
+        }
+        if (status != PHAuthorizationStatusAuthorized && status != PHAuthorizationStatusLimited) {
+            MDLogRelaunch(@"download-save: photo library add permission denied");
+            if (!gMDPhotoDeniedToastShown) {
+                gMDPhotoDeniedToastShown = YES;
+                MDShowToast(@"请在设置中允许 Muse 访问相册");
+            }
+            return;
+        }
+    }
+
+    for (NSDictionary *item in pending) {
+        MDSaveImageFileToPhotos(item[@"path"], item[@"name"], [item[@"size"] unsignedLongLongValue]);
+    }
+}
+
+static void MDInstallDownloadAutoSaveToPhotos(void) {
+    if (gMDDownloadPhotoObserverInstalled) {
+        return;
+    }
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MDInstallDownloadAutoSaveToPhotos();
+        });
+        return;
+    }
+    gMDDownloadPhotoObserverInstalled = YES;
+    gMDSavingPhotoPaths = [NSMutableSet set];
+    [[NSNotificationCenter defaultCenter] addObserverForName:@"DownloadStore.DidFinishLastDownload"
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(__unused NSNotification *note) {
+        // Give the final manifest/file write a moment to settle, then copy
+        // newly downloaded images into the system Photos library.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            MDScanDownloadedImagesToPhotos();
+        });
+    }];
+    MDLogRelaunch(@"download-save: Photos auto-save observer installed");
+}
+
 static void MDInstallOverlay(void) {
     MDInstallRelaunchURLBridge();
     MDInstallCameraPhotoNormalizer();
+    MDInstallDownloadAutoSaveToPhotos();
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             MDInstallOverlay();

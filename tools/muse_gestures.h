@@ -9,4 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Works even though the browser toolbars are hidden; shows a brief HUD toast.
 void MDInstallNavigationGestures(void);
 
+// Brief HUD message used by other MuseDock features (e.g. save-to-album).
+void MDShowToast(NSString *text);
+
 NS_ASSUME_NONNULL_END
