@@ -3787,8 +3787,118 @@ static void MDScheduleInitialURL(void) {
 }
 static void MDInstallRelaunchURLBridge(void);
 
+// Keep photo-library uploads untouched, but normalize camera captures into a
+// standard 8-bit sRGB bitmap before Reynard's FilePicker encodes them as JPEG.
+// iOS camera UIImage objects can carry extended-range/wide-gamut pixel data
+// that Gecko's local image preview renders as a black preview (the uploaded
+// bytes still reach Muse correctly). Rendering through UIGraphicsImageRenderer
+// with the Standard range also bakes EXIF orientation into the pixels.
+static void (*gMDOrigImagePickerDidFinish)(id, SEL, UIImagePickerController *, NSDictionary *) = NULL;
+
+static UIImage *MDNormalizeCameraPhoto(UIImage *image) {
+    if (![image isKindOfClass:[UIImage class]]) {
+        return nil;
+    }
+    CGSize size = image.size;
+    if (size.width < 1.0 || size.height < 1.0) {
+        return nil;
+    }
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = image.scale > 0 ? image.scale : 1.0;
+    format.opaque = YES;
+    if (@available(iOS 12.0, *)) {
+        format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+    }
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+    UIImage *normalized = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [[UIColor whiteColor] setFill];
+        UIRectFill(CGRectMake(0, 0, size.width, size.height));
+        [image drawInRect:CGRectMake(0, 0, size.width, size.height)];
+    }];
+    return normalized ?: image;
+}
+
+static void MDImagePickerDidFinishPicking(id self, SEL _cmd, UIImagePickerController *picker, NSDictionary *info) {
+    NSDictionary *forward = info;
+    @try {
+        if (picker.sourceType == UIImagePickerControllerSourceTypeCamera && [info isKindOfClass:[NSDictionary class]]) {
+            NSString *mediaType = info[@"UIImagePickerControllerMediaType"];
+            BOOL isVideo = [mediaType isEqualToString:@"public.movie"] ||
+                           info[@"UIImagePickerControllerMediaURL"] != nil;
+            UIImage *original = info[@"UIImagePickerControllerOriginalImage"];
+            if (!isVideo && [original isKindOfClass:[UIImage class]]) {
+                UIImage *normalized = MDNormalizeCameraPhoto(original);
+                UIImage *edited = info[@"UIImagePickerControllerEditedImage"];
+                if ([edited isKindOfClass:[UIImage class]]) {
+                    UIImage *fixedEdited = MDNormalizeCameraPhoto(edited);
+                    if (fixedEdited) {
+                        edited = fixedEdited;
+                    }
+                }
+                if (normalized) {
+                    NSMutableDictionary *mutable = [info mutableCopy];
+                    mutable[@"UIImagePickerControllerOriginalImage"] = normalized;
+                    if ([edited isKindOfClass:[UIImage class]]) {
+                        mutable[@"UIImagePickerControllerEditedImage"] = edited;
+                    }
+                    // Force FilePicker to use the normalized imageData path.
+                    [mutable removeObjectForKey:@"UIImagePickerControllerImageURL"];
+                    [mutable removeObjectForKey:@"UIImagePickerControllerMediaURL"];
+                    forward = [mutable copy];
+                    MDLogRelaunch([NSString stringWithFormat:@"camera: normalized captured photo %.0fx%.0f",
+                                   original.size.width, original.size.height]);
+                }
+            }
+        }
+    } @catch (NSException *exception) {
+        forward = info;
+    }
+    if (gMDOrigImagePickerDidFinish) {
+        gMDOrigImagePickerDidFinish(self, _cmd, picker, forward);
+    }
+}
+
+static void MDInstallCameraPhotoNormalizer(void) {
+    static BOOL installed = NO;
+    static NSInteger attempts = 0;
+    if (installed) {
+        return;
+    }
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MDInstallCameraPhotoNormalizer();
+        });
+        return;
+    }
+    Class pickerClass = NSClassFromString(@"Reynard.FilePicker");
+    if (!pickerClass) {
+        pickerClass = NSClassFromString(@"_TtC7Reynard10FilePicker");
+    }
+    if (!pickerClass) {
+        if (attempts++ < 50) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                MDInstallCameraPhotoNormalizer();
+            });
+        } else {
+            MDLogRelaunch(@"camera: FilePicker class not found");
+        }
+        return;
+    }
+    SEL selector = NSSelectorFromString(@"imagePickerController:didFinishPickingMediaWithInfo:");
+    Method method = class_getInstanceMethod(pickerClass, selector);
+    if (!method) {
+        MDLogRelaunch(@"camera: FilePicker imagePicker delegate method not found");
+        return;
+    }
+    gMDOrigImagePickerDidFinish = (void *)method_getImplementation(method);
+    method_setImplementation(method, (IMP)MDImagePickerDidFinishPicking);
+    installed = YES;
+    MDLogRelaunch([NSString stringWithFormat:@"camera: FilePicker normalizer installed cls=%s", class_getName(pickerClass)]);
+}
+
 static void MDInstallOverlay(void) {
     MDInstallRelaunchURLBridge();
+    MDInstallCameraPhotoNormalizer();
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             MDInstallOverlay();

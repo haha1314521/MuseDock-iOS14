@@ -54,7 +54,7 @@ def patch_main_plist(raw, bundle_id, display):
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
     data["CFBundleName"] = "Muse"
-    data["CFBundleShortVersionString"] = "3.2.7"
+    data["CFBundleShortVersionString"] = "3.2.8"
     data["CFBundleVersion"] = "38"
     data["NSPhotoLibraryUsageDescription"] = "选择账号头像需要访问相册。"
     # Use the bundled PNG icon files (Muse plush avatar) instead of the old
@@ -93,7 +93,7 @@ def patch_extension_plist(raw, bundle_id, display):
     data = plistlib.loads(raw)
     data["CFBundleIdentifier"] = bundle_id
     data["CFBundleDisplayName"] = display
-    data["CFBundleShortVersionString"] = "3.2.7"
+    data["CFBundleShortVersionString"] = "3.2.8"
     data["CFBundleVersion"] = "38"
     return plistlib.dumps(data, fmt=fmt, sort_keys=False)
 
