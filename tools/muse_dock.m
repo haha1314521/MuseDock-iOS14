@@ -420,6 +420,9 @@ static NSInteger MDClampSlot(NSInteger slot) {
             }];
             NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
             [defaults setObject:next forKey:@"musedock.slots"];
+            // A deleted slot id can be reused. Clear all per-slot keys and any
+            // leftover directory so the new account is truly brand-new.
+            [self clearSlotState:candidate];
             [defaults synchronize];
             return candidate;
         }
@@ -655,6 +658,20 @@ static NSInteger MDClampSlot(NSInteger slot) {
     [self clearCacheDirsForSlot:slot];
 }
 
+- (void)clearSlotState:(NSInteger)slot {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSArray<NSString *> *suffixes = @[@"name", @"autoName", @"autoAvatarURL", @"note", @"accent",
+                                      @"bootstrapURL", @"usage.value", @"usage.has",
+                                      @"online.value", @"online.has", @"pageOpened",
+                                      @"profileResetVersion", @"clearCacheOnLaunch"];
+    for (NSString *suffix in suffixes) {
+        [defaults removeObjectForKey:[NSString stringWithFormat:@"musedock.%@.%ld", suffix, (long)slot]];
+    }
+    [defaults synchronize];
+    NSString *root = [self slotRootPath:slot];
+    [[NSFileManager defaultManager] removeItemAtPath:root error:nil];
+}
+
 - (void)removeSlot:(NSInteger)slot {
     NSArray<NSNumber *> *slots = [self slotIDs];
     if (slots.count <= 1 || ![slots containsObject:@(slot)]) {
@@ -667,22 +684,7 @@ static NSInteger MDClampSlot(NSInteger slot) {
     if ([self activeSlot] == slot) {
         [self setActiveSlot:next.firstObject.integerValue];
     }
-    NSArray<NSString *> *keys = @[
-        [NSString stringWithFormat:@"musedock.name.%ld", (long)slot],
-        [NSString stringWithFormat:@"musedock.note.%ld", (long)slot],
-        [NSString stringWithFormat:@"musedock.accent.%ld", (long)slot],
-        [NSString stringWithFormat:@"musedock.bootstrapURL.%ld", (long)slot],
-        [NSString stringWithFormat:@"musedock.usage.value.%ld", (long)slot],
-        [NSString stringWithFormat:@"musedock.usage.has.%ld", (long)slot],
-        [NSString stringWithFormat:@"musedock.online.value.%ld", (long)slot],
-        [NSString stringWithFormat:@"musedock.online.has.%ld", (long)slot],
-    ];
-    for (NSString *key in keys) {
-        [defaults removeObjectForKey:key];
-    }
-    [defaults synchronize];
-    NSString *root = [self slotRootPath:slot];
-    [[NSFileManager defaultManager] removeItemAtPath:root error:nil];
+    [self clearSlotState:slot];
     [[NSNotificationCenter defaultCenter] postNotificationName:MDStoreDidChangeNotification object:nil];
     dispatch_async(dispatch_get_main_queue(), ^{
         [[NSNotificationCenter defaultCenter] postNotificationName:MDStoreDidChangeNotification object:nil];
@@ -850,12 +852,7 @@ static void MDRepairSlotProfile(NSInteger slot) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     NSString *openedKey = [NSString stringWithFormat:@"musedock.pageOpened.%ld", (long)slot];
     NSString *versionKey = [NSString stringWithFormat:@"musedock.profileResetVersion.%ld", (long)slot];
-    // Migration is one-shot per slot. After a slot has completed the v4
-    // repair/initialization check, skip all profile/cookie I/O on every later
-    // launch/switch; this is on the hot path before Gecko starts.
-    if ([defaults integerForKey:versionKey] >= 4) {
-        return;
-    }
+    NSInteger currentVersion = [defaults integerForKey:versionKey];
     MDStore *store = [MDStore shared];
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *slotRoot = [store slotRootPath:slot];
@@ -864,10 +861,31 @@ static void MDRepairSlotProfile(NSInteger slot) {
     NSString *prefs = [dataRoot stringByAppendingPathComponent:@"prefs.js"];
     NSString *ini = [dataRoot stringByAppendingPathComponent:@"profiles.ini"];
     BOOL hasProfile = [fm fileExistsAtPath:prefs] || [fm fileExistsAtPath:ini];
+    // Migration is one-shot per slot. After v5, skip all profile/cookie I/O
+    // on later launches (hot path before Gecko starts).
+    if (currentVersion >= 5) {
+        return;
+    }
+    if (currentVersion == 4) {
+        // v5 migration for delete+re-add of a used slot under older builds:
+        // old removeSlot left pageOpened.<slot>=true (and auto-name/etc), so
+        // the re-added slot skipped MDScheduleInitialURL and never opened
+        // https://muse.ai/. When the new profile has no prefs.js yet (never
+        // initialized) or the slot root vanished, clear the stale flag once.
+        if (!hasProfile || ![fm fileExistsAtPath:prefs]) {
+            [defaults setBool:NO forKey:openedKey];
+            [defaults removeObjectForKey:[NSString stringWithFormat:@"musedock.autoName.%ld", (long)slot]];
+            [defaults removeObjectForKey:[NSString stringWithFormat:@"musedock.autoAvatarURL.%ld", (long)slot]];
+            MDLogRelaunch([NSString stringWithFormat:@"main: cleared stale pageOpened slot=%ld (v5 migration)", (long)slot]);
+        }
+        [defaults setInteger:5 forKey:versionKey];
+        [defaults synchronize];
+        return;
+    }
     if (!hasProfile) {
         // Brand-new slot: Gecko will initialize it cleanly; do not reset later
         // just because the login page has not been logged in yet.
-        [defaults setInteger:4 forKey:versionKey];
+        [defaults setInteger:5 forKey:versionKey];
         [defaults setBool:NO forKey:openedKey];
         [defaults synchronize];
         return;
@@ -884,7 +902,7 @@ static void MDRepairSlotProfile(NSInteger slot) {
             // slot already opened once), no tab touches https://muse.ai/,
             // and a freshly reset profile would again show the loading
             // overlay forever.
-            [defaults setInteger:4 forKey:versionKey];
+            [defaults setInteger:5 forKey:versionKey];
             [defaults setBool:NO forKey:openedKey];
             [defaults synchronize];
             NSString *reason = !healthy ? [NSString stringWithFormat:@"unhealthy_ext(foreign=%ld)", (long)foreignSlot]
@@ -901,8 +919,8 @@ static void MDRepairSlotProfile(NSInteger slot) {
             MDLogRelaunch([NSString stringWithFormat:@"main: extension restore failed slot=%ld", (long)slot]);
         }
     }
-    if (resetVersion < 4) {
-        [defaults setInteger:4 forKey:versionKey];
+    if (resetVersion < 5) {
+        [defaults setInteger:5 forKey:versionKey];
         [defaults synchronize];
     }
 }
