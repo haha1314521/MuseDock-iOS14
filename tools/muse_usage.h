@@ -4,6 +4,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSNotificationName const MDUsageDidChangeNotification;
 
+// Append a line to the Caches/MuseDock/relaunch.log diagnostic log.
+void MDLogRelaunch(NSString *line);
+
 // Starts the loopback control server used by the injected page script.
 // activeSlot is the slot of the current process.
 void MDUsageStart(NSInteger activeSlot);

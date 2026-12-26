@@ -61,7 +61,7 @@ static NSString *MDLogPath(void) {
     return [dir stringByAppendingPathComponent:@"relaunch.log"];
 }
 
-static void MDLogRelaunch(NSString *line) {
+void MDLogRelaunch(NSString *line) {
     if (line.length == 0) {
         return;
     }
@@ -2226,16 +2226,30 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
             weakSelf.loadingCacheSize = NO;
             weakSelf.cacheSizeText = text;
             if (weakSelf.isViewLoaded) {
-                [weakSelf.tableView reloadData];
+                [weakSelf reloadSettingsPreservingScroll];
             }
         });
     });
 }
 
+- (void)reloadSettingsPreservingScroll {
+    if (!self.isViewLoaded || !self.tableView) {
+        return;
+    }
+    CGPoint offset = self.tableView.contentOffset;
+    [self.tableView reloadData];
+    [self.tableView layoutIfNeeded];
+    CGFloat minY = -self.tableView.adjustedContentInset.top;
+    CGFloat maxY = MAX(minY, self.tableView.contentSize.height - self.tableView.bounds.size.height + self.tableView.adjustedContentInset.bottom);
+    if (offset.y > maxY) offset.y = maxY;
+    if (offset.y < minY) offset.y = minY;
+    [self.tableView setContentOffset:offset animated:NO];
+}
+
 - (void)reloadSettings {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self.isViewLoaded) {
-            [self.tableView reloadData];
+            [self reloadSettingsPreservingScroll];
         }
     });
 }
@@ -2383,7 +2397,7 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
             cell.detailTextLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
-        cell.textLabel.text = @"自动重开日志";
+        cell.textLabel.text = @"诊断日志（重开/额度）";
         cell.detailTextLabel.text = @"查看上次切换 / 新增账号后的拉起记录";
         return cell;
     }
@@ -2449,7 +2463,7 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
         return;
     }
     if (indexPath.section == 4) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"自动重开日志"
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"诊断日志（重开/额度）"
                                                                        message:MDReadRelaunchLog()
                                                                 preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
@@ -2841,6 +2855,7 @@ static void MDScheduleInitialURL(void);
         return;
     }
     self.loadingFinished = YES;
+    MDLogRelaunch([NSString stringWithFormat:@"main: page ready after %.2fs", CFAbsoluteTimeGetCurrent() - gMDProcessStartTime]);
     [self.loadingTimer invalidate];
     self.loadingTimer = nil;
     [self.loadingSpinner stopAnimating];

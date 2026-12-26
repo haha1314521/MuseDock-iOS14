@@ -189,6 +189,15 @@
       if (p) reportProfile(p);
     } catch (e) {}
   });
+  window.addEventListener('__musedock_diag', function (ev) {
+    try {
+      var dm = String(ev.detail || '').slice(0, 240);
+      if (dm) {
+        var dp = browser.runtime.sendMessage({ type: 'musedock-diag', msg: dm });
+        if (dp && dp.catch) dp.catch(function () {});
+      }
+    } catch (e) {}
+  });
   window.addEventListener('__musedock_action', function (ev) {
     try {
       var d = JSON.parse(String(ev.detail || '{}'));
@@ -213,6 +222,9 @@
 
     function fire(name, detail) {
       try { window.dispatchEvent(new CustomEvent(name, { detail: detail })); } catch (e) {}
+    }
+    function diag(msg) {
+      fire('__musedock_diag', String(msg || '').slice(0, 240));
     }
     function parsePercentUsed(t) {
       if (!t || typeof t !== 'string') return null;
@@ -266,13 +278,27 @@
       } catch (e) {}
       return null;
     }
-    function saveAction(action, body) {
-      if (!action || body == null || body.length > 4000) return;
+    var DISCOVERY_BODY = '[{"includeAgreement":true}]';
+    var lastNotifiedAction = null, lastNotifiedBody = null;
+    function setStoredAction(action, body) {
+      if (!action || body == null || body.length > 4000) return false;
       try {
         localStorage.setItem(ACT, action);
         localStorage.setItem(BODY, body);
-      } catch (e) {}
+        return true;
+      } catch (e) { return false; }
+    }
+    function notifyAction(action, body) {
+      if (!action || body == null) return;
+      if (action === lastNotifiedAction && body === lastNotifiedBody) return;
+      lastNotifiedAction = action;
+      lastNotifiedBody = body;
       fire('__musedock_action', JSON.stringify({ action: action, body: body }));
+    }
+    function saveAction(action, body) {
+      if (!setStoredAction(action, body)) return;
+      diag('learned action ' + String(action).slice(0, 8) + ' body=' + String(body).length);
+      notifyAction(action, body);
     }
     function clearAction() {
       try { localStorage.removeItem(ACT); localStorage.removeItem(BODY); } catch (e) {}
@@ -295,41 +321,227 @@
       try {
         var d = JSON.parse(String(ev.detail || '{}'));
         if (d && d.action && d.body != null) {
-          try { localStorage.setItem(ACT, d.action); localStorage.setItem(BODY, d.body); } catch (e) {}
+          setStoredAction(d.action, d.body);
           setTimeout(function () { refreshUsage(true); }, 300);
         }
       } catch (e) {}
     });
 
+    // Same-origin server-action discovery, ported from CodexBar's museai plugin:
+    // fetch the signed-in page, find the lazy settings module in its chunks,
+    // then read fetchSubscriptionAction's action ID from the settings chunk.
+    // All chunk fetches use force-cache so already-loaded page chunks are not
+    // downloaded again over the proxy.
+    function looksSignedInPage() {
+      try {
+        if (/login|signin|sign-in|auth|oidc/i.test(String(location.pathname || ''))) return false;
+        if (document.querySelector('input[type="password"],input[name="phone"],input[type="tel"],input[name="username"]')) return false;
+      } catch (e) {}
+      return true;
+    }
+    function chunkPathsFromText(text) {
+      var out = [], seen = {}, re = /(?:\/_next)?\/?static\/[A-Za-z0-9_~.\/-]+\.js/g;
+      var m;
+      while ((m = re.exec(text))) {
+        var s = m[0];
+        if (s.indexOf('/_next/') === 0) {}
+        else if (s.indexOf('/static/') === 0) s = '/_next' + s;
+        else if (s.indexOf('static/') === 0) s = '/_next/' + s;
+        else continue;
+        if (!/^\/_next\/static\/[A-Za-z0-9_~.\/-]+\.js$/.test(s)) continue;
+        if (!seen[s]) { seen[s] = 1; out.push(s); }
+      }
+      return out;
+    }
+    function findSettingsModule(text) {
+      var m, re = /\.A\((\d+)\)\.then\(\(\{([^}]*)\}/g;
+      while ((m = re.exec(text))) {
+        if (/Settings/.test(m[2])) return m[1];
+      }
+      var re2 = /\.A\((\d+)\)\.then\(\(([\s\S]{0,240})/g;
+      while ((m = re2.exec(text))) {
+        if (/Settings/.test(m[2])) return m[1];
+      }
+      return null;
+    }
+    function findLoaderPaths(text, module) {
+      try {
+        var re = new RegExp('[,{\\[]' + module + ',\\w+=>\\{\\w+\\.v\\(\\w+=>Promise\\.all\\(\\[([^\\]]*)');
+        var m = re.exec(text);
+        if (m) {
+          var ps = chunkPathsFromText(m[1]);
+          if (ps.length) return ps;
+        }
+      } catch (e) {}
+      var idx = 0;
+      while ((idx = text.indexOf(module, idx)) >= 0) {
+        var seg = text.slice(idx, idx + 900);
+        var m2 = seg.match(/Promise\.all\(\[([^\]]*)\]/);
+        if (m2) {
+          var p2 = chunkPathsFromText(m2[1]);
+          if (p2.length) return p2;
+        }
+        idx += module.length;
+      }
+      return [];
+    }
+    function findActionIdInText(text) {
+      var m = /"([0-9a-f]{40,})",[^"]{0,200}"fetchSubscriptionAction"/.exec(text);
+      if (m) return m[1];
+      var pos = text.indexOf('fetchSubscriptionAction');
+      if (pos >= 0) {
+        var before = text.slice(Math.max(0, pos - 900), pos + 80);
+        var re = /"([0-9a-f]{20,})"/g, mm, last = null;
+        while ((mm = re.exec(before))) last = mm[1];
+        if (last) return last;
+      }
+      return null;
+    }
+    function fetchChunkText(path) {
+      try {
+        return origFetch(path, {
+          credentials: 'omit',
+          cache: 'force-cache',
+          headers: { Accept: '*/*' }
+        }).then(function (r) {
+          return r && r.ok ? r.text() : '';
+        }, function () { return ''; });
+      } catch (e) { return Promise.resolve(''); }
+    }
+    function fetchChunkBatch(paths) {
+      var tasks = [];
+      for (var i = 0; i < paths.length; i++) tasks.push(fetchChunkText(paths[i]));
+      return Promise.all(tasks);
+    }
+    var discoveryRunning = null;
+    var lastDiscoveryAt = 0;
+    function discoverUsageAction(force) {
+      if (!origFetch) return Promise.resolve(null);
+      if (discoveryRunning) return discoveryRunning;
+      var now = Date.now();
+      if (!force && now - lastDiscoveryAt < 300000) return Promise.resolve(null);
+      if (!looksSignedInPage()) return Promise.resolve(null);
+      lastDiscoveryAt = now;
+      discoveryRunning = origFetch('/', {
+        credentials: 'include',
+        headers: { Accept: 'text/html' },
+        cache: 'no-store'
+      }).then(function (r) {
+        return r && r.ok ? r.text() : '';
+      }, function () { return ''; }).then(function (html) {
+        if (!html) return null;
+        var paths = chunkPathsFromText(html).slice(0, 96);
+        if (!paths.length) return null;
+        var combined = '';
+        function fetchSettings(actionPaths) {
+          var found = null;
+          function next(j) {
+            if (found || j >= actionPaths.length) return Promise.resolve(found);
+            return fetchChunkBatch(actionPaths.slice(j, j + 8)).then(function (bodies) {
+              for (var i = 0; i < bodies.length; i++) {
+                var id = findActionIdInText(bodies[i] || '');
+                if (id) { found = id; break; }
+              }
+              return found || next(j + 8);
+            });
+          }
+          return next(0);
+        }
+        function nextPageBatch(i) {
+          if (i >= paths.length) return Promise.resolve(null);
+          return fetchChunkBatch(paths.slice(i, i + 8)).then(function (bodies) {
+            combined += '\n' + bodies.join('\n');
+            if (combined.length > 8 * 1024 * 1024) return null;
+            var module = findSettingsModule(combined);
+            if (module) {
+              var loaderPaths = findLoaderPaths(combined, module);
+              if (loaderPaths.length) return fetchSettings(loaderPaths.slice(0, 32));
+            }
+            return nextPageBatch(i + 8);
+          });
+        }
+        return nextPageBatch(0);
+      }).then(function (actionId) {
+        discoveryRunning = null;
+        if (!actionId) {
+          diag('discover fail');
+          return null;
+        }
+        diag('discover ok ' + String(actionId).slice(0, 8));
+        setStoredAction(actionId, DISCOVERY_BODY);
+        return { action: actionId, body: DISCOVERY_BODY };
+      }, function () {
+        discoveryRunning = null;
+        diag('discover error');
+        return null;
+      });
+      return discoveryRunning;
+    }
+
     var refreshing = false;
     var lastRefreshAt = 0;
+    function postUsageAction(action, body) {
+      try {
+        return origFetch('/', {
+          method: 'POST',
+          headers: {
+            'Next-Action': action,
+            'Accept': 'text/x-component',
+            'Content-Type': 'text/plain;charset=UTF-8'
+          },
+          credentials: 'include',
+          body: body
+        }).then(function (r) {
+          if (!r) return { status: 0, ok: false, text: '' };
+          var status = r.status, ok = r.ok;
+          return r.text().then(function (t) {
+            return { status: status, ok: ok, text: t || '' };
+          }, function () { return { status: status, ok: ok, text: '' }; });
+        }, function () { return { status: 0, ok: false, text: '' }; });
+      } catch (e) { return Promise.resolve({ status: 0, ok: false, text: '' }); }
+    }
+    function performUsageRefresh(action, body) {
+      if (refreshing || !action) return;
+      refreshing = true;
+      postUsageAction(action, body).then(function (res) {
+        if (!res || !res.ok) {
+          diag('refresh status=' + (res ? res.status : 0));
+          if (res && (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404)) {
+            clearAction();
+            if (res.status === 404) lastDiscoveryAt = 0;
+          }
+          return;
+        }
+        var t = res.text;
+        if (!t) return;
+        var foundQuota = sendQuota(t);
+        sendProfileText(t);
+        diag('refresh ok quota=' + (foundQuota ? '1' : '0'));
+        if (foundQuota) {
+          notifyAction(action, body);
+        } else if (!/percentUsed|percent_used|usagePercent|usedPercent/i.test(t)) {
+          clearAction();
+        }
+      }).catch(function () {}).then(function () { refreshing = false; });
+    }
     function refreshUsage(force) {
       if (window.__musePaused || refreshing || !origFetch) return;
       var saved = readAction();
-      if (!saved) { scanAll(); return; }
+      if (!saved) {
+        scanAll();
+        if (discoveryRunning) return;
+        discoverUsageAction(force).then(function (found) {
+          if (!found || !found.action) return;
+          if (refreshing) return;
+          lastRefreshAt = Date.now();
+          performUsageRefresh(found.action, found.body);
+        });
+        return;
+      }
       var now = Date.now();
       if (!force && now - lastRefreshAt < 15000) return;
       lastRefreshAt = now;
-      refreshing = true;
-      origFetch('/', {
-        method: 'POST',
-        headers: { 'next-action': saved.action, 'content-type': 'text/plain;charset=UTF-8' },
-        credentials: 'include',
-        body: saved.body
-      }).then(function (r) {
-        if (!r) return '';
-        if (!r.ok) {
-          if (r.status === 400 || r.status === 401 || r.status === 403 || r.status === 404) clearAction();
-          return '';
-        }
-        return r.text();
-      }).then(function (t) {
-        if (!t) return;
-        if (!sendQuota(t)) {
-          if (!/percentUsed|percent_used|usagePercent|usedPercent/i.test(t)) clearAction();
-        }
-        sendProfileText(t);
-      }).catch(function () {}).then(function () { refreshing = false; });
+      performUsageRefresh(saved.action, saved.body);
     }
 
     window.__museRefreshUsage = function (force) { refreshUsage(force); };
@@ -475,7 +687,7 @@
     // fetch hook above learns it and stores it for all accounts. It also lets
     // us capture the Muse profile (name/avatar) shown on that screen.
     function tryAutoDiscoverUsage() {
-      if (window.__musePaused || readAction()) return;
+      if (window.__musePaused || readAction() || discoveryRunning) return;
       try { if (localStorage.getItem('__museAutoDiscoverTried')) return; } catch (e) {}
       var p = String(location.pathname || '').toLowerCase();
       if (/login|signin|sign-in|auth|oidc/.test(p)) return;
@@ -500,6 +712,7 @@
       } catch (e) {}
       if (!target) return;
       try { localStorage.setItem('__museAutoDiscoverTried', '1'); } catch (e) {}
+      diag('autoclick settings');
       try { target.click(); } catch (e) { return; }
       var steps = 0;
       var timer = setInterval(function () {
@@ -567,6 +780,10 @@
       probeInjected = true;
       try { if (probeObserver) probeObserver.disconnect(); } catch (e) {}
       if (probePollTimer) { clearInterval(probePollTimer); probePollTimer = null; }
+      try {
+        var dp = browser.runtime.sendMessage({ type: 'musedock-diag', msg: 'probe injected' });
+        if (dp && dp.catch) dp.catch(function () {});
+      } catch (e) {}
       requestStoredUsageAction(0);
       return true;
     } catch (e) {}

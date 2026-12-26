@@ -267,6 +267,18 @@ static void MDHandleControlClient(int fd) {
                 statusReason = @"Bad Request";
                 body = @"bad usage action";
             }
+        } else if ([path isEqualToString:@"/diag"]) {
+            NSString *msg = params[@"msg"];
+            if (msg.length > 0) {
+                MDLogRelaunch([NSString stringWithFormat:@"diag: %@", [msg substringToIndex:MIN(msg.length, (NSUInteger)260)]]);
+                statusCode = 204;
+                statusReason = @"No Content";
+                body = @"";
+            } else {
+                statusCode = 400;
+                statusReason = @"Bad Request";
+                body = @"bad diag";
+            }
         } else if ([path isEqualToString:@"/getusageaction"]) {
             NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
             NSString *action = [defaults stringForKey:@"musedock.usageAction"] ?: @"";

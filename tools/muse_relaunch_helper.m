@@ -85,8 +85,8 @@ static BOOL MDWaitForNewProcess(NSString *bundleID, pid_t oldPID, int maxMillise
         if (pid > 0 && pid != oldPID) {
             return YES;
         }
-        usleep(60000);
-        waited += 60;
+        usleep(30000);
+        waited += 30;
     }
     return NO;
 }
@@ -201,8 +201,7 @@ int main(int argc, char *argv[]) {
         // delay exit(); launching before that just re-activates the dying app.
         pid_t currentParent = appPID;
         if (appPID > 1) {
-            for (int i = 0; i < 80; i++) {
-                usleep(100000);
+            for (int i = 0; i < 160; i++) {
                 currentParent = getppid();
                 if (currentParent != appPID) {
                     break;
@@ -210,28 +209,29 @@ int main(int argc, char *argv[]) {
                 if (kill(appPID, 0) != 0 && errno == ESRCH) {
                     break;
                 }
+                usleep(30000);
             }
         }
         MDWriteLog([NSString stringWithFormat:@"helper: old app gone ppid=%d", currentParent]);
-        usleep(100000);
+        usleep(30000);
 
         BOOL launched = NO;
         for (int attempt = 0; attempt < 8 && !launched; attempt++) {
             MDWriteLog([NSString stringWithFormat:@"helper: attempt=%d", attempt]);
 
-            if (MDLaunchViaSBS(bundleID) && MDWaitForNewProcess(bundleID, appPID, 650)) {
+            if (MDLaunchViaSBS(bundleID) && MDWaitForNewProcess(bundleID, appPID, 600)) {
                 MDWriteLog(@"helper: launched via SBS");
                 launched = YES;
                 break;
             }
 
-            if (MDLaunchViaWorkspace(bundleID) && MDWaitForNewProcess(bundleID, appPID, 650)) {
+            if (MDLaunchViaWorkspace(bundleID) && MDWaitForNewProcess(bundleID, appPID, 600)) {
                 MDWriteLog(@"helper: launched via workspace");
                 launched = YES;
                 break;
             }
 
-            if (MDLaunchViaURL(urlScheme) && MDWaitForNewProcess(bundleID, appPID, 700)) {
+            if (MDLaunchViaURL(urlScheme) && MDWaitForNewProcess(bundleID, appPID, 600)) {
                 MDWriteLog(@"helper: launched via URL");
                 launched = YES;
                 break;
@@ -240,7 +240,7 @@ int main(int argc, char *argv[]) {
             usleep(150000);
         }
         MDWriteLog([NSString stringWithFormat:@"helper: done launched=%d", launched]);
-        usleep(100000);
+        usleep(30000);
     }
     return 0;
 }

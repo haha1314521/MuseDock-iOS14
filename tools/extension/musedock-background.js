@@ -86,6 +86,11 @@
         }
         return;
       }
+      if (message.type === 'musedock-diag') {
+        var dm = String(message.msg || '').slice(0, 240);
+        if (dm) report('/diag?msg=' + encodeURIComponent(dm));
+        return;
+      }
       if (message.type === 'musedock-get-usage-action') {
         return nativeGet('/getusageaction').then(function (text) {
           if (!text) return null;
