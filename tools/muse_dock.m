@@ -2959,10 +2959,14 @@ static void MDScheduleInitialURL(void);
 @property (nonatomic, strong) UILabel *loadingTitleLabel;
 @property (nonatomic, strong) UILabel *loadingSubtitleLabel;
 @property (nonatomic, strong) UIButton *loadingRetryButton;
+@property (nonatomic, assign) BOOL longLoadAlertShown;
 @property (nonatomic, strong) NSTimer *loadingTimer;
 @property (nonatomic, assign) BOOL loadingFinished;
 @property (nonatomic, strong) NSTimer *keyGuardTimer;
 @end
+
+static BOOL gMDBootstrapURLLaunched = NO;
+static CFAbsoluteTime gMDBootstrapBaseline = 0;
 
 @implementation MDRootController
 
@@ -3166,6 +3170,18 @@ static void MDScheduleInitialURL(void);
     if (elapsed > 45.0) {
         self.loadingSubtitleLabel.text = @"页面响应较慢，可点右上角悬浮球展开后检查代理或切换账号。";
     }
+    if (elapsed > 12.0 && !self.longLoadAlertShown && !self.presentedViewController) {
+        self.longLoadAlertShown = YES;
+        __weak typeof(self) weakSelf = self;
+        UIAlertController *tip = [UIAlertController alertControllerWithTitle:@"加载时间较长"
+                                                                     message:@"如果手机开着全局代理/VPN，同时 MuseDock 也开了内置代理，两层代理可能冲突：已登录账号有本地缓存还能打开，新账号首次登录会一直加载。请只保留一层代理后再试。"
+                                                              preferredStyle:UIAlertControllerStyleAlert];
+        [tip addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleCancel handler:nil]];
+        [tip addAction:[UIAlertAction actionWithTitle:@"重新加载" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [weakSelf loadingRetryTapped];
+        }]];
+        [self presentViewController:tip animated:YES completion:nil];
+    }
 }
 
 - (void)loadingRetryTapped {
@@ -3175,7 +3191,8 @@ static void MDScheduleInitialURL(void);
     self.loadingRetryButton.hidden = YES;
     self.loadingSubtitleLabel.text = @"正在重新打开 muse.ai…";
     [self.loadingSpinner startAnimating];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    gMDBootstrapURLLaunched = NO;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         MDScheduleInitialURL();
     });
 }
@@ -3831,9 +3848,6 @@ static UIViewController *MDTopPresenter(void) {
     }
     return top;
 }
-
-static BOOL gMDBootstrapURLLaunched = NO;
-static CFAbsoluteTime gMDBootstrapBaseline = 0;
 
 static UIViewController *MDFindBrowserViewControllerForLoad(UIViewController *vc) {
     if (!vc) {
