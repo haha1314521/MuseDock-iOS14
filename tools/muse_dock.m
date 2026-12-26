@@ -704,10 +704,24 @@ static BOOL MDEnsureDirectory(NSString *path) {
 // already initialized slot: prefs/UI/extension metadata and startupCache only.
 // Cookies, storage, history, sessionstore and cache2 are never copied, so the
 // new account stays completely logged out and isolated.
-static void MDPrewarmFreshProfile(NSInteger slot, BOOL freshSlot) {
-    if (!freshSlot) {
-        return;
+static BOOL MDCopyPrewarmItem(NSFileManager *fm, NSString *source, NSString *dest, NSUInteger *copied) {
+    if (source.length == 0 || dest.length == 0 || ![fm fileExistsAtPath:source]) {
+        return NO;
     }
+    if ([fm fileExistsAtPath:dest]) {
+        [fm removeItemAtPath:dest error:nil];
+    }
+    if ([fm copyItemAtPath:source toPath:dest error:nil]) {
+        if (copied) {
+            *copied += 1;
+        }
+        return YES;
+    }
+    return NO;
+}
+
+static void MDPrewarmFreshProfile(NSInteger slot) {
+    CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
     MDStore *store = [MDStore shared];
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *sourceProfile = nil;
@@ -726,39 +740,74 @@ static void MDPrewarmFreshProfile(NSInteger slot, BOOL freshSlot) {
         }
     }
     if (sourceProfile.length == 0) {
+        MDLogRelaunch([NSString stringWithFormat:@"main: prewarm skipped slot=%ld no source profile", (long)slot]);
         return;
     }
     NSString *destData = [[store slotRootPath:slot] stringByAppendingPathComponent:@"data/.mozilla/firefox"];
     NSString *destProfile = MDResolveProfileDirectory(destData, YES);
-    if (destProfile.length == 0 || [fm fileExistsAtPath:[destProfile stringByAppendingPathComponent:@"prefs.js"]]) {
+    if (destProfile.length == 0) {
         return;
     }
-    NSArray<NSString *> *files = @[@"prefs.js", @"xulstore.json", @"extensions.json", @"addons.json", @"extension-preferences.json"];
+    BOOL initialized = [fm fileExistsAtPath:[destProfile stringByAppendingPathComponent:@"prefs.js"]];
+    // Whole-profile seed only for a profile Gecko has never initialized. For an
+    // existing profile, only fill reusable startup files that are missing, so
+    // we never replace a logged-in account's own prefs/extensions.
+    NSArray<NSString *> *coreFiles = @[@"prefs.js", @"xulstore.json", @"extensions.json", @"addons.json", @"extension-preferences.json"];
+    NSArray<NSString *> *extraFiles = @[@"addonStartup.json.lz4", @"times.json", @"compatibility.ini"];
     NSArray<NSString *> *directories = @[@"startupCache", @"extensions"];
     NSUInteger copied = 0;
-    for (NSString *name in files) {
+    for (NSString *name in coreFiles) {
+        if (initialized) {
+            break;
+        }
         NSString *source = [sourceProfile stringByAppendingPathComponent:name];
         NSString *dest = [destProfile stringByAppendingPathComponent:name];
-        if (![fm fileExistsAtPath:source]) {
+        MDCopyPrewarmItem(fm, source, dest, &copied);
+    }
+    for (NSString *name in extraFiles) {
+        NSString *dest = [destProfile stringByAppendingPathComponent:name];
+        if ([fm fileExistsAtPath:dest]) {
             continue;
         }
-        [fm removeItemAtPath:dest error:nil];
-        if ([fm copyItemAtPath:source toPath:dest error:nil]) {
-            copied++;
-        }
+        NSString *source = [sourceProfile stringByAppendingPathComponent:name];
+        MDCopyPrewarmItem(fm, source, dest, &copied);
     }
     for (NSString *name in directories) {
-        NSString *source = [sourceProfile stringByAppendingPathComponent:name];
         NSString *dest = [destProfile stringByAppendingPathComponent:name];
-        if (![fm fileExistsAtPath:source]) {
+        if ([fm fileExistsAtPath:dest]) {
             continue;
         }
-        [fm removeItemAtPath:dest error:nil];
-        if ([fm copyItemAtPath:source toPath:dest error:nil]) {
-            copied++;
+        NSString *source = [sourceProfile stringByAppendingPathComponent:name];
+        MDCopyPrewarmItem(fm, source, dest, &copied);
+    }
+    // GeckoView keeps its local startup cache under MOZ_LOCAL_APP_DATA. The
+    // source slot's local profile may mirror the data profile path; copy any
+    // startupCache directory found there (never cache2, which can contain
+    // account-specific HTTP responses).
+    NSString *sourceLocal = [[store slotRootPath:sourceSlot] stringByAppendingPathComponent:@"local/.mozilla/firefox"];
+    NSString *destLocal = [[store slotRootPath:slot] stringByAppendingPathComponent:@"local/.mozilla/firefox"];
+    if ([fm fileExistsAtPath:sourceLocal] && [fm fileExistsAtPath:destLocal]) {
+        NSDirectoryEnumerator<NSString *> *enumerator = [fm enumeratorAtPath:sourceLocal];
+        for (NSString *relative in enumerator) {
+            if (![relative.lastPathComponent isEqualToString:@"startupCache"]) {
+                continue;
+            }
+            NSString *source = [sourceLocal stringByAppendingPathComponent:relative];
+            BOOL isDir = NO;
+            if (![fm fileExistsAtPath:source isDirectory:&isDir] || !isDir) {
+                continue;
+            }
+            [enumerator skipDescendants];
+            NSString *dest = [destLocal stringByAppendingPathComponent:relative];
+            if ([fm fileExistsAtPath:dest]) {
+                continue;
+            }
+            NSString *parent = dest.stringByDeletingLastPathComponent;
+            [fm createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:nil error:nil];
+            MDCopyPrewarmItem(fm, source, dest, &copied);
         }
     }
-    if (copied > 0) {
+    if (!initialized && copied > 0) {
         // prefs.js may retain a proxy written by the source slot's user.js. If
         // this app currently has no proxy, keep the copied profile direct; when
         // proxy is on, MDProxyPrepareForSlot already wrote this slot's relay port.
@@ -767,8 +816,9 @@ static void MDPrewarmFreshProfile(NSInteger slot, BOOL freshSlot) {
             MDProxyResetProfileProxyPrefs(destProfile);
         }
     }
-    MDLogRelaunch([NSString stringWithFormat:@"main: prewarmed fresh profile slot=%ld from slot=%ld items=%lu",
-                   (long)slot, (long)sourceSlot, (unsigned long)copied]);
+    double elapsedMs = (CFAbsoluteTimeGetCurrent() - started) * 1000.0;
+    MDLogRelaunch([NSString stringWithFormat:@"main: prewarmed profile slot=%ld from slot=%ld initialized=%d items=%lu elapsed_ms=%.1f",
+                   (long)slot, (long)sourceSlot, initialized ? 1 : 0, (unsigned long)copied, elapsedMs]);
 }
 
 // Sets up the per-slot Gecko data roots and switches the symlinked AppData
@@ -784,7 +834,6 @@ static void MDPrepareSlot(NSInteger slot) {
     NSString *dataDir = [slotRoot stringByAppendingPathComponent:@"data/.mozilla/firefox"];
     NSString *localDir = [slotRoot stringByAppendingPathComponent:@"local/.mozilla/firefox"];
     NSString *slotAppData = [slotRoot stringByAppendingPathComponent:@"AppData"];
-    BOOL freshSlot = ![fm fileExistsAtPath:dataDir];
     MDEnsureDirectory(dataDir);
     MDEnsureDirectory(localDir);
     MDEnsureDirectory(slotAppData);
@@ -829,7 +878,7 @@ static void MDPrepareSlot(NSInteger slot) {
     setenv("MOZ_LOCAL_APP_DATA", localDir.fileSystemRepresentation, 1);
 
     MDProxyPrepareForSlot(slotRoot);
-    MDPrewarmFreshProfile(slot, freshSlot);
+    MDPrewarmFreshProfile(slot);
     MDUsageStart(slot);
 }
 
@@ -3756,6 +3805,8 @@ static void MDTryTriggerMuseTab(NSInteger attempt, NSInteger readyPolls) {
         return;
     }
     UIKeyCommand *command = [UIKeyCommand keyCommandWithInput:@"t" modifierFlags:0 action:selector];
+    MDLogRelaunch([NSString stringWithFormat:@"main: trigger muse tab attempt=%ld readyPolls=%ld at %.2fs",
+                   (long)attempt, (long)readyPolls, CFAbsoluteTimeGetCurrent() - gMDProcessStartTime]);
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
     [(id)browserVC performSelector:selector withObject:command];
