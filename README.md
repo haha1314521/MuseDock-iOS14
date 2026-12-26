@@ -6,7 +6,7 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 最新版本
 
-- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.2.5
+- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.2.6
 - 安装包：`Muse.ipa`（约 92 MB，bundle id `com.haha1314521.musedock`，可直接覆盖旧版安装，账号数据保留）
 
 ## 功能
@@ -46,6 +46,7 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 版本要点
 
+- **v3.2.6**：继续压缩切号启动：重开助手旧进程等待/退出等待与 SBS 后等待均缩短，加载层心跳检测 100ms、淡出 150ms。
 - **v3.2.5**：修复设置页滚到底部后额度/缓存自动刷新把列表拉回顶部；改为就地更新可见单元格，不再整表 `reloadData`。
 - **v3.2.4**：修复切号时重开助手 PID 探测失效导致重复拉起/反复激活（`page ready after 19.10s`），现在信任 SBS 启动结果只拉起一次，切号加载恢复到约 2～3 秒。
 - **v3.2.3**：回滚 v3.2.2 导致无法加载的 manifest MAIN world 注入，恢复稳定打开。

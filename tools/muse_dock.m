@@ -2876,7 +2876,7 @@ static void MDScheduleInitialURL(void);
     });
     [self.loadingTimer invalidate];
     if (!self.loadingTimer) {
-        self.loadingTimer = [NSTimer timerWithTimeInterval:0.2
+        self.loadingTimer = [NSTimer timerWithTimeInterval:0.1
                                                    repeats:YES
                                                      block:^(NSTimer *timer) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
@@ -2938,7 +2938,7 @@ static void MDScheduleInitialURL(void);
         [overlay removeFromSuperview];
         return;
     }
-    [UIView animateWithDuration:0.25 animations:^{
+    [UIView animateWithDuration:0.15 animations:^{
         overlay.alpha = 0.0;
     } completion:^(BOOL finished) {
         [overlay removeFromSuperview];

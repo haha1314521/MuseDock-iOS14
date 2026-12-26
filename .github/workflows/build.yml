@@ -74,7 +74,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.2.5
+          tag_name: v3.2.6
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -110,6 +110,7 @@ jobs:
             - v3.1.10 展开账号栏跟随悬浮球位置：clusterTop=ballCenter.y-25 并限制在安全区（上下留4pt），不再固定跳到顶部；收起后球仍在拖动位置；导航设置按钮与展开栏同步垂直居中。
             - v3.1.11 悬浮球可继续上移直至屏幕最顶部（clamped minY=half，允许进入状态栏区域）；展开账号栏跟随球当前位置不再固定顶部。
             - v3.1.12 额度自动显示/更新：不覆盖页面 fetch 请求（避免再触发登录 403），改为在页面世界旁路包 Response.prototype.text/json/arrayBuffer（exportFunction），页面读取接口/服务端响应时直接扫描 percentUsed 字段并上报原生 /usage；打开页面加载数据即更新额度，不再要先点 Muse 设置页。
+            - v3.2.6 切号/启动微调：重开助手旧进程退出轮询 30ms→10ms、退出后等待 30ms→5ms、SBS 拉起后退出前等待 150ms→50ms；加载层心跳检测 200ms→100ms、淡出 250ms→150ms，上下文恢复约再省 0.15～0.25s。
             - v3.2.5 修复设置页滚到底部后自动跳回顶部：额度/缓存/代理刷新通知不再整表 reloadData，改为就地在可见 cell 里刷新账号额度/缓存大小/代理摘要；仅账号行数变化才 reload，且把 contentOffset 恢复延后到下一轮布局后执行。
             - v3.2.4 修复切号加载 19 秒/反复激活：诊断日志显示新进程已运行后，重开助手仍因 SBSProcessIDForDisplayIdentifier/LS PID 查询恒返回 0 而把 SBS + Workspace + musedock:// 重试 8 轮（每次唤醒刚启动的 App，导致 page ready after 19.10s）。助手改为信任 SBSLaunchApplicationWithIdentifier err=0，只启动一次、等待 150ms 后退出；失败才依次回退 Workspace/URL，不再轮询 PID/重复拉起。
             - v3.2.3 回滚 v3.2.2 的 manifest MAIN world 注入（会导致页面加载不出并出现后台后反复启动）；恢复 v3.2.1 的 readerview 注入与启动流程，仅保留版本号更新与诊断标签，先保证 App 正常打开。

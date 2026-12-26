@@ -197,11 +197,11 @@ int main(int argc, char *argv[]) {
                 if (kill(appPID, 0) != 0 && errno == ESRCH) {
                     break;
                 }
-                usleep(30000);
+                usleep(10000);
             }
         }
         MDWriteLog([NSString stringWithFormat:@"helper: old app gone ppid=%d", currentParent]);
-        usleep(30000);
+        usleep(5000);
 
         // NOTE: SBSProcessIDForDisplayIdentifier / LaunchServices PID lookups
         // are unreliable on iOS 14 here (they kept returning 0 even after the
@@ -227,8 +227,8 @@ int main(int argc, char *argv[]) {
         }
 
         MDWriteLog([NSString stringWithFormat:@"helper: done launched=%d", launched]);
-        // Give SpringBoard time to consume the launch request before helper exits.
-        usleep(150000);
+        // Give SpringBoard a brief moment to consume the launch request.
+        usleep(50000);
     }
     return 0;
 }
