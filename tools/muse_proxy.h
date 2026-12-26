@@ -28,6 +28,14 @@ typedef NS_ENUM(NSInteger, MDProxyType) {
 // constructor before GeckoRuntime.main().
 void MDProxyPrepareForSlot(NSString *slotRoot);
 
+// Resolves (and optionally creates) the Gecko profile directory under a slot's
+// data/.mozilla/firefox root. Exposed so slot creation can seed a fresh profile
+// with reusable, non-credential files from an already initialized account.
+NSString *MDResolveProfileDirectory(NSString *dataRoot, BOOL createIfMissing);
+
+// Writes direct/clean proxy user.js into a profile copied from another slot.
+void MDProxyResetProfileProxyPrefs(NSString *profileDir);
+
 // Local loopback CONNECT relay port for the active slot (0 if proxy off).
 uint16_t MDProxyRelayPort(void);
 

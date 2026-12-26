@@ -696,6 +696,79 @@ static BOOL MDEnsureDirectory(NSString *path) {
                                                            error:nil];
 }
 
+// A brand-new account slot starts with an empty Gecko profile, so the first
+// login page pays for profile bootstrap, built-in extension setup and startup
+// script compilation. Seed those reusable (non-credential) pieces from an
+// already initialized slot: prefs/UI/extension metadata and startupCache only.
+// Cookies, storage, history, sessionstore and cache2 are never copied, so the
+// new account stays completely logged out and isolated.
+static void MDPrewarmFreshProfile(NSInteger slot, BOOL freshSlot) {
+    if (!freshSlot) {
+        return;
+    }
+    MDStore *store = [MDStore shared];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *sourceProfile = nil;
+    NSInteger sourceSlot = 0;
+    for (NSNumber *number in [store slotIDs]) {
+        NSInteger other = number.integerValue;
+        if (other == slot) {
+            continue;
+        }
+        NSString *otherData = [[store slotRootPath:other] stringByAppendingPathComponent:@"data/.mozilla/firefox"];
+        NSString *profile = MDResolveProfileDirectory(otherData, NO);
+        if (profile.length > 0 && [fm fileExistsAtPath:[profile stringByAppendingPathComponent:@"prefs.js"]]) {
+            sourceProfile = profile;
+            sourceSlot = other;
+            break;
+        }
+    }
+    if (sourceProfile.length == 0) {
+        return;
+    }
+    NSString *destData = [[store slotRootPath:slot] stringByAppendingPathComponent:@"data/.mozilla/firefox"];
+    NSString *destProfile = MDResolveProfileDirectory(destData, YES);
+    if (destProfile.length == 0 || [fm fileExistsAtPath:[destProfile stringByAppendingPathComponent:@"prefs.js"]]) {
+        return;
+    }
+    NSArray<NSString *> *files = @[@"prefs.js", @"xulstore.json", @"extensions.json", @"addons.json", @"extension-preferences.json"];
+    NSArray<NSString *> *directories = @[@"startupCache", @"extensions"];
+    NSUInteger copied = 0;
+    for (NSString *name in files) {
+        NSString *source = [sourceProfile stringByAppendingPathComponent:name];
+        NSString *dest = [destProfile stringByAppendingPathComponent:name];
+        if (![fm fileExistsAtPath:source]) {
+            continue;
+        }
+        [fm removeItemAtPath:dest error:nil];
+        if ([fm copyItemAtPath:source toPath:dest error:nil]) {
+            copied++;
+        }
+    }
+    for (NSString *name in directories) {
+        NSString *source = [sourceProfile stringByAppendingPathComponent:name];
+        NSString *dest = [destProfile stringByAppendingPathComponent:name];
+        if (![fm fileExistsAtPath:source]) {
+            continue;
+        }
+        [fm removeItemAtPath:dest error:nil];
+        if ([fm copyItemAtPath:source toPath:dest error:nil]) {
+            copied++;
+        }
+    }
+    if (copied > 0) {
+        // prefs.js may retain a proxy written by the source slot's user.js. If
+        // this app currently has no proxy, keep the copied profile direct; when
+        // proxy is on, MDProxyPrepareForSlot already wrote this slot's relay port.
+        MDProxySettings *proxy = [MDProxySettings load];
+        if (!(proxy.enabled && [proxy isValid])) {
+            MDProxyResetProfileProxyPrefs(destProfile);
+        }
+    }
+    MDLogRelaunch([NSString stringWithFormat:@"main: prewarmed fresh profile slot=%ld from slot=%ld items=%lu",
+                   (long)slot, (long)sourceSlot, (unsigned long)copied]);
+}
+
 // Sets up the per-slot Gecko data roots and switches the symlinked AppData
 // directory (tabs/history/favicons) to the same slot. Must run before Gecko
 // starts and before any Reynard store opens its databases.
@@ -709,6 +782,7 @@ static void MDPrepareSlot(NSInteger slot) {
     NSString *dataDir = [slotRoot stringByAppendingPathComponent:@"data/.mozilla/firefox"];
     NSString *localDir = [slotRoot stringByAppendingPathComponent:@"local/.mozilla/firefox"];
     NSString *slotAppData = [slotRoot stringByAppendingPathComponent:@"AppData"];
+    BOOL freshSlot = ![fm fileExistsAtPath:dataDir];
     MDEnsureDirectory(dataDir);
     MDEnsureDirectory(localDir);
     MDEnsureDirectory(slotAppData);
@@ -753,6 +827,7 @@ static void MDPrepareSlot(NSInteger slot) {
     setenv("MOZ_LOCAL_APP_DATA", localDir.fileSystemRepresentation, 1);
 
     MDProxyPrepareForSlot(slotRoot);
+    MDPrewarmFreshProfile(slot, freshSlot);
     MDUsageStart(slot);
 }
 

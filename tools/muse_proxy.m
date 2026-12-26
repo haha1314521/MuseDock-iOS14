@@ -1096,7 +1096,7 @@ static int MDStartRelay(MDProxySettings *cfg, uint16_t *outPort) {
 
 #pragma mark - Profile / user.js
 
-static NSString *MDResolveProfileDirectory(NSString *dataRoot, BOOL createIfMissing) {
+NSString *MDResolveProfileDirectory(NSString *dataRoot, BOOL createIfMissing) {
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm createDirectoryAtPath:dataRoot withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *iniPath = [dataRoot stringByAppendingPathComponent:@"profiles.ini"];
@@ -1207,6 +1207,10 @@ static void MDWriteUserJS(NSString *profileDir, uint16_t relayPort) {
             (int)relayPort, (int)relayPort];
     }
     [content writeToFile:userJS atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+void MDProxyResetProfileProxyPrefs(NSString *profileDir) {
+    MDWriteUserJS(profileDir, 0);
 }
 
 static uint16_t gMDLastRelayPort = 0;
