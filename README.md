@@ -6,7 +6,7 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 最新版本
 
-- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.3.0
+- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.3.1
 - 安装包：`Muse.ipa`（约 92 MB，bundle id `com.haha1314521.musedock`，可直接覆盖旧版安装，账号数据保留）
 
 ## 功能
@@ -46,6 +46,7 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 版本要点
 
+- **v3.3.1**：修复新账号一直加载不进首页：不再复制 extensions/extensions.json 等扩展状态（改由新 profile 自行安装内置 readerview 扩展），并自动清理旧版预热残留的跨账号扩展路径；仅保留 prefs/xulstore/times/compatibility 等安全预热文件。
 - **v3.3.0**：新账号登录页再提速：已有/新建账号都会补充可复用的 profile 启动文件（含 addonStartup/times/compatibility 与 local startupCache；不复制 cache2），诊断日志增加预热耗时与触发新标签时间。
 - **v3.2.9**：网页/聊天记录里点图片「保存」时自动把本次下载的图片写入系统相册（PhotoKit，原文件同时保留在 App 下载目录），悬浮窗提示「已保存到相册」。
 - **v3.2.8**：修复相机拍照后本地预览黑图/黑屏（发送到 Muse 仍正常）：对相机返回的 UIImage 用 Standard sRGB 8-bit 重新渲染并烘焙 EXIF 方向后再交给 FilePicker 编码，强制走标准 JPEG 路径；相册/文件上传不受影响。
