@@ -850,6 +850,12 @@ static void MDRepairSlotProfile(NSInteger slot) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     NSString *openedKey = [NSString stringWithFormat:@"musedock.pageOpened.%ld", (long)slot];
     NSString *versionKey = [NSString stringWithFormat:@"musedock.profileResetVersion.%ld", (long)slot];
+    // Migration is one-shot per slot. After a slot has completed the v4
+    // repair/initialization check, skip all profile/cookie I/O on every later
+    // launch/switch; this is on the hot path before Gecko starts.
+    if ([defaults integerForKey:versionKey] >= 4) {
+        return;
+    }
     MDStore *store = [MDStore shared];
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *slotRoot = [store slotRootPath:slot];

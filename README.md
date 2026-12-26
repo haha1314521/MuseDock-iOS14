@@ -6,7 +6,7 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 最新版本
 
-- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.3.7
+- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.3.8
 - 安装包：`Muse.ipa`（约 92 MB，bundle id `com.haha1314521.musedock`，可直接覆盖旧版安装，账号数据保留）
 
 ## 功能
@@ -46,6 +46,7 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 版本要点
 
+- **v3.3.8**：切号启动热路径减 IO：repair 版本已 >=4 的槽位直接跳过 cookies/extensions/profile 检查；user.js 内容未变不重写；helper 等待 5ms→1ms。
 - **v3.3.7**：切换/新增确认后立即重开（去 0.05s 延时），首开新标签触发与加载层心跳/淡出再收紧，约省 0.2～0.35s。
 - **v3.3.6**：桌面名称改为「Muse」（去掉“多账号”）；切换/新增确认后重开等待 0.25s→0.05s。
 - **v3.3.5**：新账号首开减负：安全地写入 user.js 启动 prefs（关闭 SafeBrowsing 远程更新/遥测/扩展更新/captive portal/prefetch），不复制扩展或缓存；首登仍是无缓存冷启动。

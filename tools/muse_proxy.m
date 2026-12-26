@@ -1235,6 +1235,10 @@ static void MDWriteUserJS(NSString *profileDir, uint16_t relayPort) {
          "user_pref(\"network.captive-portal-service.enabled\", false);\n"
          "user_pref(\"network.connectivity-service.enabled\", false);\n"
          "user_pref(\"network.prefetch-next\", false);\n"];
+    NSString *existing = [NSString stringWithContentsOfFile:userJS encoding:NSUTF8StringEncoding error:nil];
+    if ([existing isEqualToString:content]) {
+        return;
+    }
     [content writeToFile:userJS atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 

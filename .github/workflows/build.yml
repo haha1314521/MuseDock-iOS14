@@ -74,7 +74,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.3.7
+          tag_name: v3.3.8
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -110,6 +110,7 @@ jobs:
             - v3.1.10 展开账号栏跟随悬浮球位置：clusterTop=ballCenter.y-25 并限制在安全区（上下留4pt），不再固定跳到顶部；收起后球仍在拖动位置；导航设置按钮与展开栏同步垂直居中。
             - v3.1.11 悬浮球可继续上移直至屏幕最顶部（clamped minY=half，允许进入状态栏区域）；展开账号栏跟随球当前位置不再固定顶部。
             - v3.1.12 额度自动显示/更新：不覆盖页面 fetch 请求（避免再触发登录 403），改为在页面世界旁路包 Response.prototype.text/json/arrayBuffer（exportFunction），页面读取接口/服务端响应时直接扫描 percentUsed 字段并上报原生 /usage；打开页面加载数据即更新额度，不再要先点 Muse 设置页。
+            - v3.3.8 切号热路径减 IO：MDRepairSlotProfile 对已写过 repairVersion>=4 的槽位启动时直接返回，不再每次切号读 cookies.sqlite/-wal、extensions.json、做 profile 归属检查；MDWriteUserJS 内容与现有 user.js 相同时跳过重写；重开 helper 旧进程退出后的等待 5ms→1ms。已正常账号切号省掉这些磁盘读取/写入，进一步缩短启动到加载页的时间（首登/修复逻辑不变）。
             - v3.3.7 继续压微交互耗时：切换/新增账号确认后不再 dispatch_after(0.05s) 直接启动重开助手；首次打开触发新标签等待 0.05s→0.01s、BrowserVC 就绪轮询 0.08s→0.04s；加载层出现延时 0.15s→0.08s、淡入 0.2s→0.12s、心跳检测定时器 0.1s→0.04s、页面就绪淡出 0.15s→0.08s。预计再省约 0.2～0.35s 感知时间；Gecko 冷启动与 iOS 重启动画仍是主要下限。
             - v3.3.6 应用桌面名称去掉“多账号”改为「Muse」（CFBundleDisplayName=Muse，bundle id 不变可覆盖安装）；切换账号/新增并切换点击确认后的退出等待 0.25s→0.05s（省约0.2s），提示文案改为“自动重新打开”，更新 README。Switching 仍需 iOS 退进程/重启，系统恢复动画无法完全去掉；首次登录保留 v3.3.5 启动减负 prefs。
             - v3.3.5 新增账号首次打开再提速（安全方式）：保留 v3.3.4 已确认的新账号空白 profile 初始化流程，不复制任何 extensions/扩展元数据/cache；改为始终为槽位写 user.js 启动减负 prefs（关闭 SafeBrowsing 远程列表更新、遥测/推荐/扩展更新/更新检查、captive portal 探测、prefetch），新账号首开减少后台网络竞争；并在禁用代理时也预建空 profile+user.js（仅此文件，无扩展状态）。已登录账号下次启动也应用同样 prefs。首次登录因仍无网页缓存/空白 profile 仍会略慢于已登录号切换，但登录后再次切换就快了。

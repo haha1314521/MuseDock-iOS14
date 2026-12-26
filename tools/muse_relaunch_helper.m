@@ -201,7 +201,7 @@ int main(int argc, char *argv[]) {
             }
         }
         MDWriteLog([NSString stringWithFormat:@"helper: old app gone ppid=%d", currentParent]);
-        usleep(5000);
+        usleep(1000);
 
         // NOTE: SBSProcessIDForDisplayIdentifier / LaunchServices PID lookups
         // are unreliable on iOS 14 here (they kept returning 0 even after the
