@@ -6,7 +6,7 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 最新版本
 
-- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.4.0
+- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.4.1
 - 安装包：`Muse.ipa`（约 92 MB，bundle id `com.haha1314521.musedock`，可直接覆盖旧版安装，账号数据保留）
 
 ## 功能
@@ -46,6 +46,7 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 版本要点
 
+- **v3.4.1**：删除账号清理加固：sweep 全部 `musedock.*.<slot>` 键、删除残留 slot 目录（失败重试并记日志）、清理指向被删槽的 AppData 软链与 legacy-AppData-<slot>。
 - **v3.4.0**：增加 background/content 启动诊断日志（diag: bg ready / diag: content start host）定位新账号一直加载问题。
 - **v3.3.9**：修复删除后复用账号槽 ID（删账号5再新增5）首页加载不出：删除/新增复用 ID 时清空全部 per-slot UserDefaults 与残留目录，并迁移旧版残留 pageOpened/autoName/autoAvatarURL。
 - **v3.3.8**：切号启动热路径减 IO：repair 版本已 >=4 的槽位直接跳过 cookies/extensions/profile 检查；user.js 内容未变不重写；helper 等待 5ms→1ms。

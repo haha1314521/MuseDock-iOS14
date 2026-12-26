@@ -74,7 +74,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.4.0
+          tag_name: v3.4.1
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -110,6 +110,7 @@ jobs:
             - v3.1.10 展开账号栏跟随悬浮球位置：clusterTop=ballCenter.y-25 并限制在安全区（上下留4pt），不再固定跳到顶部；收起后球仍在拖动位置；导航设置按钮与展开栏同步垂直居中。
             - v3.1.11 悬浮球可继续上移直至屏幕最顶部（clamped minY=half，允许进入状态栏区域）；展开账号栏跟随球当前位置不再固定顶部。
             - v3.1.12 额度自动显示/更新：不覆盖页面 fetch 请求（避免再触发登录 403），改为在页面世界旁路包 Response.prototype.text/json/arrayBuffer（exportFunction），页面读取接口/服务端响应时直接扫描 percentUsed 字段并上报原生 /usage；打开页面加载数据即更新额度，不再要先点 Muse 设置页。
+            - v3.4.1 进一步加固删除账号清理：clearSlotState:sweep 所有 musedock.*.<slot> 键（防遗漏）；删除 slotRoot 失败会重试并记日志；若全局 AppData 软链指向被删槽位则删除（下一次启动重建）；同时清理 MuseDock/legacy-AppData-<slot>。配合 v3.4.0 的 bg ready/content start 日志定位“一直加载”。
             - v3.4.0 增加加载卡住定位日志：background 启动即上报 diag: bg ready；content script 顶层（document_start 即打）上报 diag: content start <host>；native 页面就绪记录 trigger muse tab/page ready 已有。用于区分新账号一直加载是扩展/背景脚本没启动，还是页面请求未返回/内容脚本未注入。无功能改动。
             - v3.3.9 修复删除账号后复用同一槽位 ID（如删账号5再新增账号5）首页加载不出：根因是不用了的 removeSlot 只清了部分 UserDefaults，留下 musedock.pageOpened.5=true（还有 autoName/autoAvatarURL/profileResetVersion 等）；新增的账号5 启动时 MDScheduleInitialURL 以为已打开过，不触发 Muse 新标签。现 MDStore 新增 clearSlotState:，删除槽位与 addSlot 复用候选 ID 时都清理全部 13 个 per-slot key 并删除残留 slot 目录；新增 v5 迁移（profileResetVersion==4 且无 profile/prefs.js 时清掉旧 pageOpened 与 autoName/autoAvatarURL 并置 5），已正常登录账号（有 prefs.js）迁移仅置版本号不动状态。日志会打 main: cleared stale pageOpened slot=... (v5 migration) 或 clearSlotState 后直接无旧标记。
             - v3.3.8 切号热路径减 IO：MDRepairSlotProfile 对已写过 repairVersion>=4 的槽位启动时直接返回，不再每次切号读 cookies.sqlite/-wal、extensions.json、做 profile 归属检查；MDWriteUserJS 内容与现有 user.js 相同时跳过重写；重开 helper 旧进程退出后的等待 5ms→1ms。已正常账号切号省掉这些磁盘读取/写入，进一步缩短启动到加载页的时间（首登/修复逻辑不变）。

@@ -667,9 +667,44 @@ static NSInteger MDClampSlot(NSInteger slot) {
     for (NSString *suffix in suffixes) {
         [defaults removeObjectForKey:[NSString stringWithFormat:@"musedock.%@.%ld", suffix, (long)slot]];
     }
+    // Also sweep every musedock.*.<slot> key, including any per-slot keys
+    // added by future/older builds.
+    NSDictionary *allDefaults = [defaults dictionaryRepresentation];
+    NSString *slotSuffix = [NSString stringWithFormat:@".%ld", (long)slot];
+    for (NSString *key in allDefaults.allKeys) {
+        if ([key hasPrefix:@"musedock."] && [key hasSuffix:slotSuffix]) {
+            [defaults removeObjectForKey:key];
+        }
+    }
     [defaults synchronize];
+    NSFileManager *fm = [NSFileManager defaultManager];
     NSString *root = [self slotRootPath:slot];
-    [[NSFileManager defaultManager] removeItemAtPath:root error:nil];
+    if ([fm fileExistsAtPath:root]) {
+        NSError *rmError = nil;
+        if (![fm removeItemAtPath:root error:&rmError]) {
+            MDLogRelaunch([NSString stringWithFormat:@"main: clearSlotState remove root failed slot=%ld err=%@",
+                           (long)slot, rmError.localizedDescription ?: @"unknown"]);
+            [fm removeItemAtPath:root error:nil];
+        }
+    }
+    // Remove global per-slot symlink if it still points into this slot, so a
+    // dangling/stale AppData cannot be reused by the next slot id reuse.
+    NSString *appSupport = self.applicationSupportPath;
+    NSString *appDataLink = [appSupport stringByAppendingPathComponent:@"AppData"];
+    struct stat st;
+    if (lstat(appDataLink.fileSystemRepresentation, &st) == 0 && S_ISLNK(st.st_mode)) {
+        NSString *dest = [fm destinationOfSymbolicLinkAtPath:appDataLink error:nil];
+        NSString *marker = [NSString stringWithFormat:@"/MuseDock/slot%ld/", (long)slot];
+        if (dest.length > 0 && [dest containsString:marker]) {
+            [fm removeItemAtPath:appDataLink error:nil];
+            MDLogRelaunch([NSString stringWithFormat:@"main: clearSlotState removed appdata symlink for slot=%ld", (long)slot]);
+        }
+    }
+    NSString *legacy = [[appSupport stringByAppendingPathComponent:@"MuseDock"]
+                        stringByAppendingPathComponent:[NSString stringWithFormat:@"legacy-AppData-%ld", (long)slot]];
+    if ([fm fileExistsAtPath:legacy]) {
+        [fm removeItemAtPath:legacy error:nil];
+    }
 }
 
 - (void)removeSlot:(NSInteger)slot {
