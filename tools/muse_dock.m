@@ -4308,9 +4308,79 @@ static void MDInstallDownloadAutoSaveToPhotos(void) {
     MDLogRelaunch(@"download-save: Photos auto-save observer installed");
 }
 
+static BOOL MDViewControllerChainUsesMediaPicker(UIViewController *vc) {
+    UIViewController *cur = vc;
+    NSInteger guard = 0;
+    while (cur && guard++ < 16) {
+        NSString *name = NSStringFromClass([cur class]);
+        if ([name containsString:@"ImagePicker"] || [name containsString:@"PHPicker"] ||
+            [name containsString:@"DocumentPicker"] || [name containsString:@"QLPreview"] ||
+            [name containsString:@"PhotoPicker"]) {
+            return YES;
+        }
+        cur = cur.presentedViewController;
+    }
+    return NO;
+}
+
+static BOOL MDAnyWindowShowsMediaPicker(void) {
+    for (UIWindow *window in [UIApplication sharedApplication].windows) {
+        if (!window || window == gMDOverlayWindow || window.hidden || window.alpha < 0.01) {
+            continue;
+        }
+        UIViewController *root = window.rootViewController;
+        if (!root) {
+            continue;
+        }
+        if ([NSStringFromClass([root class]) containsString:@"ImagePicker"] ||
+            MDViewControllerChainUsesMediaPicker(root)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void MDUpdateOverlayForMediaPicker(void) {
+    if (!gMDOverlayWindow) {
+        return;
+    }
+    BOOL picker = MDAnyWindowShowsMediaPicker();
+    if (picker && !gMDOverlayWindow.hidden) {
+        // iOS 14 UIImagePickerController camera capture/confirmation renders
+        // the photo preview in the presenting window; our Alert+1 overlay
+        // window above it turned that preview black. Hide the overlay for the
+        // whole picker session (camera, photo library, document picker).
+        gMDOverlayWindow.hidden = YES;
+        MDLogRelaunch(@"camera: overlay hidden during media picker");
+    } else if (!picker && gMDOverlayWindow.hidden) {
+        gMDOverlayWindow.hidden = NO;
+        MDEnsureMainReynardWindowIsKey();
+        MDLogRelaunch(@"camera: overlay restored after media picker");
+    }
+}
+
+static void MDInstallCameraOverlayGuard(void) {
+    static BOOL installed = NO;
+    if (installed) {
+        return;
+    }
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MDInstallCameraOverlayGuard();
+        });
+        return;
+    }
+    installed = YES;
+    NSTimer *timer = [NSTimer timerWithTimeInterval:0.12 repeats:YES block:^(__unused NSTimer *t) {
+        MDUpdateOverlayForMediaPicker();
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+}
+
 static void MDInstallOverlay(void) {
     MDInstallRelaunchURLBridge();
     MDInstallCameraPhotoNormalizer();
+    MDInstallCameraOverlayGuard();
     MDInstallDownloadAutoSaveToPhotos();
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{

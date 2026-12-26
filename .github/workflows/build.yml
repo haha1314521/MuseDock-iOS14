@@ -74,7 +74,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.4.4
+          tag_name: v3.4.5
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -110,6 +110,7 @@ jobs:
             - v3.1.10 展开账号栏跟随悬浮球位置：clusterTop=ballCenter.y-25 并限制在安全区（上下留4pt），不再固定跳到顶部；收起后球仍在拖动位置；导航设置按钮与展开栏同步垂直居中。
             - v3.1.11 悬浮球可继续上移直至屏幕最顶部（clamped minY=half，允许进入状态栏区域）；展开账号栏跟随球当前位置不再固定顶部。
             - v3.1.12 额度自动显示/更新：不覆盖页面 fetch 请求（避免再触发登录 403），改为在页面世界旁路包 Response.prototype.text/json/arrayBuffer（exportFunction），页面读取接口/服务端响应时直接扫描 percentUsed 字段并上报原生 /usage；打开页面加载数据即更新额度，不再要先点 Muse 设置页。
+            - v3.4.5 拍照确认页仍黑二次修复：在媒体选择器（UIImagePickerController/PHPicker/DocumentPicker）显示期间整窗隐藏 MuseDock 悬浮窗（gMDOverlayWindow.hidden=YES），关闭后再恢复，彻底避免 Alert+1 悬浮窗影响相机预览层；日志 camera: overlay hidden/restored during media picker。
             - v3.4.4 修复 MuseDock 里拍照后系统确认页（重拍/使用照片）照片预览纯黑：悬浮窗是 Alert+1 的全屏 UIWindow，创建时只设了背景 clear 但默认 opaque=YES，iOS 相机拍照确认页的预览图在主窗口其下方被整块盖黑（相机按钮在更高层所以文字可见）。现设 gMDOverlayWindow.opaque=NO、layer.opaque=NO、root view opaque=NO/clear、MDPassThroughView isOpaque=NO，让相机预览透出；保持悬浮球控件可点、相机 v3.2.8 后处理不变。
             - v3.4.3 加载超时弹窗提示代理冲突：加载超过 12s 仍无页面心跳且无其他弹窗时，弹窗提示“手机全局代理/VPN + MuseDock 内置代理两层冲突会导致新账号首登一直加载，已登录账号有缓存可能正常；请只保留一层代理”，提供「知道了」/「重新加载」；同时修复加载层「重新加载」按钮在首开等待窗口内不生效的问题（重置 gMDBootstrapURLLaunched 后再触发，延时 0.15s→0.05s）。
             - v3.4.2 版本号修正：包含 v3.4.1 的删除清理加固与 v3.4.0 诊断日志（v3.4.1 构建时误带旧版本号 3.4.0/50），包内 Info.plist 现为 3.4.2/build52。
