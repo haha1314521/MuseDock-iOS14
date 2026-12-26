@@ -1416,12 +1416,12 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
     NSString *name = [store nameForSlot:slot];
     NSString *title = [NSString stringWithFormat:@"切换到「%@」？", name];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-                                                                   message:@"切换后应用会退出，重新点桌面 Muse 图标打开即进入该账号。各账号的登录状态与数据互相独立。"
+                                                                   message:@"切换后会自动重新打开并进入该账号。各账号的登录状态与数据互相独立。"
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"退出并切换" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [store setActiveSlot:slot];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             MDRelaunchApplication();
         });
     }]];
@@ -1456,7 +1456,7 @@ static void MDConfigureDarkNavigation(UINavigationController *nav);
             return;
         }
         [store setActiveSlot:added];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             MDRelaunchApplication();
         });
     }]];
@@ -2878,7 +2878,7 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
             return;
         }
         [store setActiveSlot:added];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             MDRelaunchApplication();
         });
     }]];
@@ -3702,12 +3702,12 @@ static UIColor *MDRemainingColor(double remaining) {
     MDStore *store = [MDStore shared];
     NSString *name = [store nameForSlot:slot];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"切换到「%@」？", name]
-                                                                   message:@"切换后应用会退出，重新点桌面图标打开即进入该账号。各账号的登录状态与数据互相独立。"
+                                                                   message:@"切换后会自动重新打开并进入该账号。各账号的登录状态与数据互相独立。"
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"退出并切换" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [store setActiveSlot:slot];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             MDRelaunchApplication();
         });
     }]];
@@ -3742,7 +3742,7 @@ static UIColor *MDRemainingColor(double remaining) {
             return;
         }
         [store setActiveSlot:added];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             MDRelaunchApplication();
         });
     }]];
