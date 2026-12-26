@@ -776,8 +776,18 @@ static void MDMoveProfileAside(NSInteger slot, NSString *dataRoot, NSString *loc
     if ([fm fileExistsAtPath:localRoot]) {
         [fm moveItemAtPath:localRoot toPath:localBackup error:nil];
     }
-    MDLogRelaunch([NSString stringWithFormat:@"main: reset slot profile slot=%ld reason=%@ moved_data=%d backup=%@",
-                   (long)slot, reason, movedData ? 1 : 0, dataBackup.lastPathComponent]);
+    // A reset profile must not restore the stuck account's old tabs/session
+    // state from its per-slot AppData either. Move it aside too so Reynard
+    // starts from the same blank state as a brand-new account.
+    NSString *slotRoot = [[MDStore shared] slotRootPath:slot];
+    NSString *appData = [slotRoot stringByAppendingPathComponent:@"AppData"];
+    NSString *appDataBackup = [[slotRoot stringByAppendingPathComponent:@"AppData"] stringByAppendingPathExtension:suffix];
+    BOOL movedAppData = NO;
+    if ([fm fileExistsAtPath:appData] && [fm moveItemAtPath:appData toPath:appDataBackup error:nil]) {
+        movedAppData = YES;
+    }
+    MDLogRelaunch([NSString stringWithFormat:@"main: reset slot profile slot=%ld reason=%@ moved_data=%d moved_appdata=%d backup=%@",
+                   (long)slot, reason, movedData ? 1 : 0, movedAppData ? 1 : 0, dataBackup.lastPathComponent]);
 }
 
 static BOOL MDRestoreExtensionStateFromHealthySlot(NSInteger slot, NSString *destDataRoot) {
@@ -851,7 +861,9 @@ static void MDRepairSlotProfile(NSInteger slot) {
     if (!hasProfile) {
         // Brand-new slot: Gecko will initialize it cleanly; do not reset later
         // just because the login page has not been logged in yet.
-        [defaults setInteger:3 forKey:versionKey];
+        [defaults setInteger:4 forKey:versionKey];
+        [defaults setBool:NO forKey:openedKey];
+        [defaults synchronize];
         return;
     }
     BOOL opened = [defaults boolForKey:openedKey];
@@ -860,12 +872,19 @@ static void MDRepairSlotProfile(NSInteger slot) {
     BOOL healthy = MDSlotProfileExtensionStateHealthy(slot, dataRoot, &foreignSlot);
     NSInteger resetVersion = [defaults integerForKey:versionKey];
     if (!loggedIn) {
-        if (!healthy || !opened || resetVersion < 3) {
-            [defaults setInteger:3 forKey:versionKey];
+        if (!healthy || !opened || resetVersion < 4) {
+            // Clear the page-opened flag BEFORE relaunching/opening the tab.
+            // Otherwise MDScheduleInitialURL returns early (it thinks this
+            // slot already opened once), no tab touches https://muse.ai/,
+            // and a freshly reset profile would again show the loading
+            // overlay forever.
+            [defaults setInteger:4 forKey:versionKey];
+            [defaults setBool:NO forKey:openedKey];
             [defaults synchronize];
             NSString *reason = !healthy ? [NSString stringWithFormat:@"unhealthy_ext(foreign=%ld)", (long)foreignSlot]
-                               : (!opened ? @"never_opened" : @"login_page_reset_v3");
+                               : (!opened ? @"never_opened" : @"login_page_reset_v4");
             MDMoveProfileAside(slot, dataRoot, localRoot, reason);
+            MDLogRelaunch([NSString stringWithFormat:@"main: cleared pageOpened slot=%ld for reset", (long)slot]);
         }
         return;
     }
@@ -876,8 +895,8 @@ static void MDRepairSlotProfile(NSInteger slot) {
             MDLogRelaunch([NSString stringWithFormat:@"main: extension restore failed slot=%ld", (long)slot]);
         }
     }
-    if (resetVersion < 3) {
-        [defaults setInteger:3 forKey:versionKey];
+    if (resetVersion < 4) {
+        [defaults setInteger:4 forKey:versionKey];
         [defaults synchronize];
     }
 }

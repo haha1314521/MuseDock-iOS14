@@ -74,7 +74,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.3.3
+          tag_name: v3.3.4
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -110,6 +110,7 @@ jobs:
             - v3.1.10 展开账号栏跟随悬浮球位置：clusterTop=ballCenter.y-25 并限制在安全区（上下留4pt），不再固定跳到顶部；收起后球仍在拖动位置；导航设置按钮与展开栏同步垂直居中。
             - v3.1.11 悬浮球可继续上移直至屏幕最顶部（clamped minY=half，允许进入状态栏区域）；展开账号栏跟随球当前位置不再固定顶部。
             - v3.1.12 额度自动显示/更新：不覆盖页面 fetch 请求（避免再触发登录 403），改为在页面世界旁路包 Response.prototype.text/json/arrayBuffer（exportFunction），页面读取接口/服务端响应时直接扫描 percentUsed 字段并上报原生 /usage；打开页面加载数据即更新额度，不再要先点 Muse 设置页。
+            - v3.3.4 修复 v3.3.3 重置后仍卡加载：v3.3.3 把 slot4 旧 profile 移走并重建了，但没清掉 musedock.pageOpened.4 标记和该槽旧 AppData，导致 MDScheduleInitialURL 以为该账号已打开过而不再触发新标签打开 muse.ai，加载层仍一直显示。现重置时同时清 pageOpened 标记、把 slot AppData 移到备份（日志 moved_appdata=1 + cleared pageOpened slot=...），并把 repair 版本升到 4，确保 v3.3.3 已重置过的槽位也会清标记并重新打开 Muse。
             - v3.3.3 修复 v3.3.2 仍未恢复已卡过的新账号：之前只重置 pageOpened=false 的槽位，但账号若曾加载过登录页（心跳上报过、pageOpened=true）之后被预热/3.3.1 弄坏就不会重置。现增加 profile 自检：扫描 cookies.sqlite/-wal 是否有 hatch_sess 判断是否已登录；未登录账号只要扩展状态不健康、从未打开过或尚未跑过本修复版，就把旧 data/local profile 移备份重建空白环境；已登录但扩展状态缺失/串号的账号，从另一个健康槽位恢复 extensions.json+extensions 并把其中的 MuseDock/slotN 路径改写为自身槽位；已登录且扩展状态健康的账号完全不动。诊断日志新增 main: reset slot profile ... reason=... 与 main: slot profile damaged logged_in=1 / restored extension state / extension restore failed。
             - v3.3.2 回滚不安全的 profile 预热并修复从未打开的新账号：v3.3.1 的扩展归属判断受 iOS /private/var 与 /var 路径差异影响，可能把正常账号误判为跨槽并清理 extensions/startupCache，导致启动更慢甚至一直加载。现完全停止从其他账号复制 profile 文件（不再碰 prefs/extensions/startupCache/cache），避免扩展元数据带源槽位绝对路径破坏 readerview 内容脚本；仅对“从未上报过页面心跳”的未打开槽位，把旧 data/local profile 原样移到带 musedock-reset 时间戳的备份目录并重建空白 profile（日志 main: reset unopened slot profile ...），已正常打开的账号完全不改动。保存到相册功能保留。
             - v3.3.1 修复新账号一直加载不进首页：之前 profile 预热复制了 extensions.json / addons.json / extension-preferences.json / addonStartup.json.lz4 / extensions 目录 / startupCache，扩展元数据里保留源账号绝对路径与 UUID 状态，导致新槽位内置 readerview 扩展/内容脚本没有重新安装，页面心跳永远不上报、原生加载层不消失。现预热只复制非扩展文件 prefs.js/xulstore.json/times.json/compatibility.ini（不覆盖已有账号），停止复制 extensions/startupCache/addonStartup 等扩展状态；对从未成功打开页面的槽位或 extensions.json 路径不属于自身 profile 的槽位，自动清理旧版预热带入的扩展文件与 local startupCache，让 GeckoView 重新安装 readerview 扩展。保存相册功能不受影响。
