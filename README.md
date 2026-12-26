@@ -6,7 +6,7 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 最新版本
 
-- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.3.2
+- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.3.3
 - 安装包：`Muse.ipa`（约 92 MB，bundle id `com.haha1314521.musedock`，可直接覆盖旧版安装，账号数据保留）
 
 ## 功能
@@ -46,7 +46,8 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 版本要点
 
-- **v3.3.2**：回滚不安全的跨账号 profile 预热（保留已打开的账号不动），只把从未打开成功的新槽位旧 profile 移到备份并重建空白环境，修复新账号一直加载不出首页与 v3.3.1 启动变慢；聊天保存图片进相册保留。
+- **v3.3.3**：新账号/损坏 profile 自检修复：未登录且扩展状态不健康、曾打开的旧版槽位自动备份旧 profile 后重建空白环境；已登录但扩展状态损坏则从健康槽位恢复并改写路径；健康已登录账号不动。
+- **v3.3.2**：回滚不安全的跨账号 profile 预热（保留已打开的账号不动），把未打开槽位旧 profile 移到备份并重建空白环境；聊天保存图片进相册保留。
 - **v3.3.1**：修复新账号一直加载不进首页：不再复制 extensions/extensions.json 等扩展状态（改由新 profile 自行安装内置 readerview 扩展），并自动清理旧版预热残留的跨账号扩展路径；仅保留 prefs/xulstore/times/compatibility 等安全预热文件。
 - **v3.3.0**：新账号登录页再提速：已有/新建账号都会补充可复用的 profile 启动文件（含 addonStartup/times/compatibility 与 local startupCache；不复制 cache2），诊断日志增加预热耗时与触发新标签时间。
 - **v3.2.9**：网页/聊天记录里点图片「保存」时自动把本次下载的图片写入系统相册（PhotoKit，原文件同时保留在 App 下载目录），悬浮窗提示「已保存到相册」。

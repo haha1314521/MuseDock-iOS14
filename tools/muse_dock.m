@@ -704,29 +704,67 @@ static BOOL MDEnsureDirectory(NSString *path) {
 // already initialized slot: prefs/UI/extension metadata and startupCache only.
 // Cookies, storage, history, sessionstore and cache2 are never copied, so the
 // new account stays completely logged out and isolated.
-static void MDResetUnopenedSlotProfile(NSInteger slot) {
-    // Roll back v3.2.7-v3.3.1 profile seeding: copying another account's
-    // add-on metadata carried absolute slot paths/UUIDs and broke the
-    // readerview extension/content script in the new slot (page heartbeat
-    // never arrived). A slot that has never reported a page heartbeat gets a
-    // clean blank Gecko profile again; the old profile is moved aside, never
-    // deleted. Existing/opened accounts are untouched.
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSString *openedKey = [NSString stringWithFormat:@"musedock.pageOpened.%ld", (long)slot];
-    if ([defaults boolForKey:openedKey]) {
-        return;
+static NSString *MDSlotPathMarker(NSInteger slot) {
+    return [NSString stringWithFormat:@"MuseDock/slot%ld/", (long)slot];
+}
+
+static BOOL MDDataContainsMarker(NSData *data, NSString *marker) {
+    if (data.length == 0 || marker.length == 0) {
+        return NO;
     }
-    MDStore *store = [MDStore shared];
+    NSData *needle = [marker dataUsingEncoding:NSUTF8StringEncoding];
+    return [data rangeOfData:needle options:0 range:NSMakeRange(0, data.length)].location != NSNotFound;
+}
+
+static BOOL MDSlotProfileHasHatchSession(NSString *dataRoot) {
+    NSString *profile = MDResolveProfileDirectory(dataRoot, NO);
+    if (profile.length == 0) {
+        return NO;
+    }
+    for (NSString *name in @[@"cookies.sqlite", @"cookies.sqlite-wal"]) {
+        NSData *data = [NSData dataWithContentsOfFile:[profile stringByAppendingPathComponent:name]];
+        if (MDDataContainsMarker(data, @"hatch_sess")) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL MDSlotProfileExtensionStateHealthy(NSInteger slot, NSString *dataRoot, NSInteger *foreignSlot) {
+    if (foreignSlot) {
+        *foreignSlot = 0;
+    }
+    NSString *profile = MDResolveProfileDirectory(dataRoot, NO);
+    if (profile.length == 0) {
+        return NO;
+    }
+    NSString *jsonPath = [profile stringByAppendingPathComponent:@"extensions.json"];
+    NSData *jsonData = [NSData dataWithContentsOfFile:jsonPath];
+    if (jsonData.length == 0) {
+        return NO;
+    }
+    NSString *text = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
+    if (text.length == 0) {
+        return NO;
+    }
+    if (![text containsString:MDSlotPathMarker(slot)]) {
+        for (NSInteger candidate = 1; candidate <= kMDSlotCount; candidate++) {
+            if (candidate != slot && [text containsString:MDSlotPathMarker(candidate)]) {
+                if (foreignSlot) {
+                    *foreignSlot = candidate;
+                }
+                break;
+            }
+        }
+        return NO;
+    }
+    NSString *extensionsDir = [profile stringByAppendingPathComponent:@"extensions"];
+    BOOL isDir = NO;
+    return [[NSFileManager defaultManager] fileExistsAtPath:extensionsDir isDirectory:&isDir] && isDir;
+}
+
+static void MDMoveProfileAside(NSInteger slot, NSString *dataRoot, NSString *localRoot, NSString *reason) {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *slotRoot = [store slotRootPath:slot];
-    NSString *dataRoot = [slotRoot stringByAppendingPathComponent:@"data/.mozilla/firefox"];
-    NSString *localRoot = [slotRoot stringByAppendingPathComponent:@"local/.mozilla/firefox"];
-    NSString *prefs = [dataRoot stringByAppendingPathComponent:@"prefs.js"];
-    NSString *ini = [dataRoot stringByAppendingPathComponent:@"profiles.ini"];
-    BOOL hasProfile = [fm fileExistsAtPath:prefs] || [fm fileExistsAtPath:ini];
-    if (!hasProfile) {
-        return;
-    }
     NSString *stamp = [NSString stringWithFormat:@"%.0f", CFAbsoluteTimeGetCurrent() * 1000.0];
     NSString *suffix = [@"musedock-reset-" stringByAppendingString:stamp];
     NSString *dataBackup = [dataRoot stringByAppendingPathExtension:suffix];
@@ -738,8 +776,110 @@ static void MDResetUnopenedSlotProfile(NSInteger slot) {
     if ([fm fileExistsAtPath:localRoot]) {
         [fm moveItemAtPath:localRoot toPath:localBackup error:nil];
     }
-    MDLogRelaunch([NSString stringWithFormat:@"main: reset unopened slot profile slot=%ld moved_data=%d backup=%@",
-                   (long)slot, movedData ? 1 : 0, dataBackup.lastPathComponent]);
+    MDLogRelaunch([NSString stringWithFormat:@"main: reset slot profile slot=%ld reason=%@ moved_data=%d backup=%@",
+                   (long)slot, reason, movedData ? 1 : 0, dataBackup.lastPathComponent]);
+}
+
+static BOOL MDRestoreExtensionStateFromHealthySlot(NSInteger slot, NSString *destDataRoot) {
+    MDStore *store = [MDStore shared];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *destProfile = MDResolveProfileDirectory(destDataRoot, YES);
+    if (destProfile.length == 0) {
+        return NO;
+    }
+    for (NSNumber *number in [store slotIDs]) {
+        NSInteger sourceSlot = number.integerValue;
+        if (sourceSlot == slot) {
+            continue;
+        }
+        NSString *sourceData = [[store slotRootPath:sourceSlot] stringByAppendingPathComponent:@"data/.mozilla/firefox"];
+        NSInteger foreign = 0;
+        if (!MDSlotProfileExtensionStateHealthy(sourceSlot, sourceData, &foreign)) {
+            continue;
+        }
+        NSString *sourceProfile = MDResolveProfileDirectory(sourceData, NO);
+        if (sourceProfile.length == 0) {
+            continue;
+        }
+        NSString *sourceJson = [sourceProfile stringByAppendingPathComponent:@"extensions.json"];
+        NSData *sourceDataJSON = [NSData dataWithContentsOfFile:sourceJson];
+        NSString *text = sourceDataJSON ? [[NSString alloc] initWithData:sourceDataJSON encoding:NSUTF8StringEncoding] : nil;
+        if (text.length == 0) {
+            continue;
+        }
+        NSString *rewritten = [text stringByReplacingOccurrencesOfString:MDSlotPathMarker(sourceSlot)
+                                                                withString:MDSlotPathMarker(slot)];
+        NSString *destJson = [destProfile stringByAppendingPathComponent:@"extensions.json"];
+        if (![rewritten writeToFile:destJson atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+            continue;
+        }
+        NSString *destExtensions = [destProfile stringByAppendingPathComponent:@"extensions"];
+        [fm removeItemAtPath:destExtensions error:nil];
+        if (![fm copyItemAtPath:[sourceProfile stringByAppendingPathComponent:@"extensions"]
+                         toPath:destExtensions error:nil]) {
+            continue;
+        }
+        MDLogRelaunch([NSString stringWithFormat:@"main: restored extension state slot=%ld from=%ld",
+                       (long)slot, (long)sourceSlot]);
+        return YES;
+    }
+    return NO;
+}
+
+static void MDRepairSlotProfile(NSInteger slot) {
+    // v3.2.7-v3.3.1 copied another account's profile into new slots; add-on
+    // metadata kept the source slot absolute path, so readerview/content
+    // script never started and the native loading overlay stayed forever.
+    // v3.3.1 also removed extensions for profiles whose extension metadata it
+    // misjudged. Repair before Gecko starts:
+    //   - never/logged-out profile that is damaged or was opened under an
+    //     older build -> move old profile aside, let Gecko create a clean one;
+    //   - logged-in profile with damaged extension metadata -> restore
+    //     readerview state from a healthy slot with paths rewritten.
+    // A logged-in healthy profile is never modified.
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *openedKey = [NSString stringWithFormat:@"musedock.pageOpened.%ld", (long)slot];
+    NSString *versionKey = [NSString stringWithFormat:@"musedock.profileResetVersion.%ld", (long)slot];
+    MDStore *store = [MDStore shared];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *slotRoot = [store slotRootPath:slot];
+    NSString *dataRoot = [slotRoot stringByAppendingPathComponent:@"data/.mozilla/firefox"];
+    NSString *localRoot = [slotRoot stringByAppendingPathComponent:@"local/.mozilla/firefox"];
+    NSString *prefs = [dataRoot stringByAppendingPathComponent:@"prefs.js"];
+    NSString *ini = [dataRoot stringByAppendingPathComponent:@"profiles.ini"];
+    BOOL hasProfile = [fm fileExistsAtPath:prefs] || [fm fileExistsAtPath:ini];
+    if (!hasProfile) {
+        // Brand-new slot: Gecko will initialize it cleanly; do not reset later
+        // just because the login page has not been logged in yet.
+        [defaults setInteger:3 forKey:versionKey];
+        return;
+    }
+    BOOL opened = [defaults boolForKey:openedKey];
+    BOOL loggedIn = MDSlotProfileHasHatchSession(dataRoot);
+    NSInteger foreignSlot = 0;
+    BOOL healthy = MDSlotProfileExtensionStateHealthy(slot, dataRoot, &foreignSlot);
+    NSInteger resetVersion = [defaults integerForKey:versionKey];
+    if (!loggedIn) {
+        if (!healthy || !opened || resetVersion < 3) {
+            [defaults setInteger:3 forKey:versionKey];
+            [defaults synchronize];
+            NSString *reason = !healthy ? [NSString stringWithFormat:@"unhealthy_ext(foreign=%ld)", (long)foreignSlot]
+                               : (!opened ? @"never_opened" : @"login_page_reset_v3");
+            MDMoveProfileAside(slot, dataRoot, localRoot, reason);
+        }
+        return;
+    }
+    if (!healthy) {
+        MDLogRelaunch([NSString stringWithFormat:@"main: slot profile damaged logged_in=1 slot=%ld foreign=%ld",
+                       (long)slot, (long)foreignSlot]);
+        if (!MDRestoreExtensionStateFromHealthySlot(slot, dataRoot)) {
+            MDLogRelaunch([NSString stringWithFormat:@"main: extension restore failed slot=%ld", (long)slot]);
+        }
+    }
+    if (resetVersion < 3) {
+        [defaults setInteger:3 forKey:versionKey];
+        [defaults synchronize];
+    }
 }
 
 // Sets up the per-slot Gecko data roots and switches the symlinked AppData
@@ -755,7 +895,7 @@ static void MDPrepareSlot(NSInteger slot) {
     NSString *dataDir = [slotRoot stringByAppendingPathComponent:@"data/.mozilla/firefox"];
     NSString *localDir = [slotRoot stringByAppendingPathComponent:@"local/.mozilla/firefox"];
     NSString *slotAppData = [slotRoot stringByAppendingPathComponent:@"AppData"];
-    MDResetUnopenedSlotProfile(slot);
+    MDRepairSlotProfile(slot);
     MDEnsureDirectory(dataDir);
     MDEnsureDirectory(localDir);
     MDEnsureDirectory(slotAppData);
