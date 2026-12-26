@@ -2226,10 +2226,56 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
             weakSelf.loadingCacheSize = NO;
             weakSelf.cacheSizeText = text;
             if (weakSelf.isViewLoaded) {
-                [weakSelf reloadSettingsPreservingScroll];
+                [weakSelf refreshVisibleCacheCell];
             }
         });
     });
+}
+
+- (void)refreshVisibleAccountCells {
+    MDStore *store = [MDStore shared];
+    NSArray<NSNumber *> *slots = [store slotIDs];
+    for (NSIndexPath *ip in self.tableView.indexPathsForVisibleRows) {
+        if (ip.section != 1 || ip.row >= (NSInteger)slots.count) {
+            continue;
+        }
+        UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+        if ([cell isKindOfClass:[MDSettingsAccountCell class]]) {
+            [(MDSettingsAccountCell *)cell configureWithSlot:slots[ip.row].integerValue];
+        }
+    }
+}
+
+- (void)refreshVisibleCacheCell {
+    for (NSIndexPath *ip in self.tableView.indexPathsForVisibleRows) {
+        if (ip.section != 3 || ip.row != 0) {
+            continue;
+        }
+        UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"当前约 %@ · 退出后清理，保留登录态", self.cacheSizeText ?: @"计算中…"];
+    }
+}
+
+- (void)refreshVisibleProxyCell {
+    for (NSIndexPath *ip in self.tableView.indexPathsForVisibleRows) {
+        if (ip.section != 2 || ip.row != 0) {
+            continue;
+        }
+        UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:ip];
+        MDProxySettings *proxy = [MDProxySettings load];
+        if (proxy.enabled && [proxy isValid]) {
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@:%ld · 已开启",
+                                         proxy.type == MDProxyTypeSOCKS5 ? @"SOCKS5" : @"HTTP",
+                                         proxy.host ?: @"", (long)proxy.port];
+            cell.detailTextLabel.textColor = MDColorHex(MD_BLUE, 1.0);
+        } else if (proxy.enabled) {
+            cell.detailTextLabel.text = @"配置不完整，代理未启用";
+            cell.detailTextLabel.textColor = MDColorHex(0xFF453A, 1.0);
+        } else {
+            cell.detailTextLabel.text = @"未开启 · 支持 HTTP / SOCKS5、账号密码与 TLS";
+            cell.detailTextLabel.textColor = MDColorHex(MD_TEXT_MUTED, 1.0);
+        }
+    }
 }
 
 - (void)reloadSettingsPreservingScroll {
@@ -2239,18 +2285,43 @@ static void MDApplyAvatarToViews(UIView *circleView, UIImageView *imageView, UIL
     CGPoint offset = self.tableView.contentOffset;
     [self.tableView reloadData];
     [self.tableView layoutIfNeeded];
-    CGFloat minY = -self.tableView.adjustedContentInset.top;
-    CGFloat maxY = MAX(minY, self.tableView.contentSize.height - self.tableView.bounds.size.height + self.tableView.adjustedContentInset.bottom);
-    if (offset.y > maxY) offset.y = maxY;
-    if (offset.y < minY) offset.y = minY;
-    [self.tableView setContentOffset:offset animated:NO];
+    __weak typeof(self) weakSelf = self;
+    // UITableView may recompute contentSize on the next layout pass; restore
+    // after that pass so usage/cache notifications never yank the user to the
+    // top while reading the bottom of Settings.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf.isViewLoaded || !strongSelf.tableView) {
+            return;
+        }
+        [strongSelf.tableView layoutIfNeeded];
+        CGPoint target = offset;
+        CGFloat minY = -strongSelf.tableView.adjustedContentInset.top;
+        CGFloat maxY = MAX(minY, strongSelf.tableView.contentSize.height - strongSelf.tableView.bounds.size.height + strongSelf.tableView.adjustedContentInset.bottom);
+        if (target.y > maxY) target.y = maxY;
+        if (target.y < minY) target.y = minY;
+        [strongSelf.tableView setContentOffset:target animated:NO];
+    });
 }
 
 - (void)reloadSettings {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (self.isViewLoaded) {
-            [self reloadSettingsPreservingScroll];
+        if (!self.isViewLoaded || !self.tableView) {
+            return;
         }
+        // Periodic quota/cache/proxy updates must NOT call reloadData: it can
+        // reset the scroll position while the user is at the bottom. Only
+        // refresh cells in place, unless the account row count actually changed.
+        MDStore *store = [MDStore shared];
+        NSInteger expectedRows = (NSInteger)store.slotIDs.count + (store.canAddSlot ? 1 : 0);
+        if (self.tableView.numberOfSections == 5 &&
+            [self.tableView numberOfRowsInSection:1] == expectedRows) {
+            [self refreshVisibleAccountCells];
+            [self refreshVisibleCacheCell];
+            [self refreshVisibleProxyCell];
+            return;
+        }
+        [self reloadSettingsPreservingScroll];
     });
 }
 
