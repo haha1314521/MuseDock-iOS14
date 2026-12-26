@@ -6,7 +6,7 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 最新版本
 
-- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.3.4
+- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.3.5
 - 安装包：`Muse.ipa`（约 92 MB，bundle id `com.haha1314521.musedock`，可直接覆盖旧版安装，账号数据保留）
 
 ## 功能
@@ -46,6 +46,7 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 版本要点
 
+- **v3.3.5**：新账号首开减负：安全地写入 user.js 启动 prefs（关闭 SafeBrowsing 远程更新/遥测/扩展更新/captive portal/prefetch），不复制扩展或缓存；首登仍是无缓存冷启动。
 - **v3.3.4**：修复重置 slot 后因未清 pageOpened 标记/旧 AppData 导致仍不打开 Muse 标签、一直加载；重置时一并清理并强制重新触发首开。
 - **v3.3.3**：新账号/损坏 profile 自检修复：未登录且扩展状态不健康、曾打开的旧版槽位自动备份旧 profile 后重建空白环境；已登录但扩展状态损坏则从健康槽位恢复并改写路径；健康已登录账号不动。
 - **v3.3.2**：回滚不安全的跨账号 profile 预热（保留已打开的账号不动），把未打开槽位旧 profile 移到备份并重建空白环境；聊天保存图片进相册保留。

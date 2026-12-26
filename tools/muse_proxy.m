@@ -1206,6 +1206,35 @@ static void MDWriteUserJS(NSString *profileDir, uint16_t relayPort) {
              "user_pref(\"network.proxy.proxy_over_tls\", false);\n",
             (int)relayPort, (int)relayPort];
     }
+    // First-start / background work that competes with the very first Muse
+    // login page load on a brand-new profile. These are plain Gecko prefs
+    // in our own user.js (no extension state copied from other accounts).
+    content = [content stringByAppendingString:
+        @"// MuseDock: reduce first-start and background network work\n"
+         "user_pref(\"browser.safebrowsing.malware.enabled\", false);\n"
+         "user_pref(\"browser.safebrowsing.phishing.enabled\", false);\n"
+         "user_pref(\"browser.safebrowsing.downloads.enabled\", false);\n"
+         "user_pref(\"browser.safebrowsing.downloads.remote.enabled\", false);\n"
+         "user_pref(\"browser.safebrowsing.blockedURIs.enabled\", false);\n"
+         "user_pref(\"browser.safebrowsing.provider.google.gethashURL\", \"\");\n"
+         "user_pref(\"browser.safebrowsing.provider.google4.gethashURL\", \"\");\n"
+         "user_pref(\"browser.safebrowsing.provider.google.updateURL\", \"\");\n"
+         "user_pref(\"browser.safebrowsing.provider.google4.updateURL\", \"\");\n"
+         "user_pref(\"browser.safebrowsing.provider.mozilla.gethashURL\", \"\");\n"
+         "user_pref(\"browser.safebrowsing.provider.mozilla.updateURL\", \"\");\n"
+         "user_pref(\"toolkit.telemetry.enabled\", false);\n"
+         "user_pref(\"toolkit.telemetry.unified\", false);\n"
+         "user_pref(\"datareporting.healthreport.uploadEnabled\", false);\n"
+         "user_pref(\"datareporting.policy.dataSubmissionEnabled\", false);\n"
+         "user_pref(\"browser.ping-centre.telemetry\", false);\n"
+         "user_pref(\"browser.newtabpage.activity-stream.telemetry\", false);\n"
+         "user_pref(\"browser.discovery.enabled\", false);\n"
+         "user_pref(\"extensions.getAddons.cache.enabled\", false);\n"
+         "user_pref(\"extensions.update.enabled\", false);\n"
+         "user_pref(\"app.update.enabled\", false);\n"
+         "user_pref(\"network.captive-portal-service.enabled\", false);\n"
+         "user_pref(\"network.connectivity-service.enabled\", false);\n"
+         "user_pref(\"network.prefetch-next\", false);\n"];
     [content writeToFile:userJS atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
@@ -1228,15 +1257,12 @@ void MDProxyPrepareForSlot(NSString *slotRoot) {
         NSString *dataRoot = [slotRoot stringByAppendingPathComponent:@"data/.mozilla/firefox"];
         BOOL wantProxy = cfg.enabled && [cfg isValid];
         if (!wantProxy) {
-            // Do not pre-create a profile when no proxy is configured; only clean
-            // up a user.js this app wrote earlier.
-            NSString *existingDir = MDResolveProfileDirectory(dataRoot, NO);
-            if (existingDir.length > 0) {
-                NSString *userJS = [existingDir stringByAppendingPathComponent:@"user.js"];
-                if ([[NSFileManager defaultManager] fileExistsAtPath:userJS]) {
-                    MDWriteUserJS(existingDir, 0);
-                }
-            }
+            // Create only the empty legacy profile + our own user.js prefs
+            // (never add-on metadata from another account). This lets a new
+            // slot pick up the lightweight startup prefs before Gecko's first
+            // run and still install its own readerview extension normally.
+            NSString *profileDir = MDResolveProfileDirectory(dataRoot, YES);
+            MDWriteUserJS(profileDir, 0);
             return;
         }
         NSString *profileDir = MDResolveProfileDirectory(dataRoot, YES);
