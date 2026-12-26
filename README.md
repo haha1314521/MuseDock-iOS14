@@ -6,7 +6,7 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 最新版本
 
-- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.2.2
+- Release：https://github.com/haha1314521/MuseDock-iOS14/releases/tag/v3.2.3
 - 安装包：`Muse.ipa`（约 92 MB，bundle id `com.haha1314521.musedock`，可直接覆盖旧版安装，账号数据保留）
 
 ## 功能
@@ -17,8 +17,8 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
   - 点击展开紧凑账号栏：当前账号胶囊（头像 + 名称 + 「剩 X%」）、其他账号头像环、在线绿点、＋新增账号、右侧设置按钮；
   - 点其他账号即切换，切换/新增账号后通过内置签名助手自动重新拉起 App；点外部或 10 秒自动收起。
 - **账号编辑**：支持名称、相册头像（自动裁成方形）、头像环颜色、删除账号；未手动设置时优先展示自动读取的 Muse 角色名称/头像。
-- **额度自动显示/更新（v3.2.2）**：
-  - 使用 readerview manifest `content_scripts` 的 `world: "MAIN"` + `run_at: document_start` 加载 `musedock-page.js`（Gecko 162 / Firefox 128+ 支持，MAIN world 不受 Muse 严格 CSP 限制），在真正页面主世界原生覆写 `window.fetch`（保持同源请求身份，不会触发登录 403）；
+- **额度自动显示/更新（v3.2.3 回滚）**：
+  - v3.2.2 的 manifest `world: "MAIN"` 注入导致页面加载不出/后台反复启动，已整体回滚到稳定的 v3.2.1 readerview 注入方案；先保证 App 正常打开（自动发现逻辑保留但待在稳定的 MAIN 注入方案下启用）；
   - **自动发现额度请求**：读取已登录页 HTML 中的 Next.js chunks，定位设置模块并找到 `fetchSubscriptionAction` 的 action ID，直接以同源 `POST /`（`[{includeAgreement:true}]`）获取 `percentUsed`；使用 `force-cache` 复用已加载 chunk，账号2无需先打开设置页；
   - 同时持续拦截同源 server action 与 `/api/*` 响应作为兜底；学到的 action/body 写入原生全局并**跨账号共享**，之后每 60 秒及回到前台时自动刷新；
   - 若自动发现失败，页面会在 5.5s 尝试打开一次 Muse 设置/用量入口，学到后自动关闭；也可手动进入一次用量页触发。
@@ -46,7 +46,8 @@ iOS 14/15/16 自带 WebKit 太旧，Muse 网页版无法正常使用；而依赖
 
 ## 版本要点
 
-- **v3.2.2**：改用 MAIN world 清单注入，修复此前 CSP nonce 方式未真正执行页面探针的问题，额度自动刷新与角色资料读取正式生效。
+- **v3.2.3**：回滚 v3.2.2 导致无法加载的 manifest MAIN world 注入，恢复稳定打开。
+- **v3.2.2**：尝试 MAIN world 清单注入（因加载故障已回滚）。
 - **v3.2.1**：从页面 chunks 自动发现 `fetchSubscriptionAction`，修复账号2不显示额度；修复设置页刷新时滚动跳回顶部；重开与启动轮询进一步缩短；诊断日志包含重开/额度事件。
 - **v3.2.0**：页面世界 fetch 探针自动抓取/刷新额度；跨账号共享 usage server action；自动读取 Muse 角色名称/头像；自动重开与首次加载提速。
 - **v3.1.x**：可拖动悬浮球与展开账号栏、浅色加载页、Muse 官方毛绒头像 App 图标、精简 IPA、登录 403 修复、角色资料读取尝试。

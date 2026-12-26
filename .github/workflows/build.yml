@@ -74,7 +74,7 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.2.2
+          tag_name: v3.2.3
           name: MuseDock iOS 14 · 单 App 多账号
           body: |
             一个 Muse App 里切换 10 个账号（Reynard / Gecko 内核，iOS 14+）。
@@ -110,7 +110,7 @@ jobs:
             - v3.1.10 展开账号栏跟随悬浮球位置：clusterTop=ballCenter.y-25 并限制在安全区（上下留4pt），不再固定跳到顶部；收起后球仍在拖动位置；导航设置按钮与展开栏同步垂直居中。
             - v3.1.11 悬浮球可继续上移直至屏幕最顶部（clamped minY=half，允许进入状态栏区域）；展开账号栏跟随球当前位置不再固定顶部。
             - v3.1.12 额度自动显示/更新：不覆盖页面 fetch 请求（避免再触发登录 403），改为在页面世界旁路包 Response.prototype.text/json/arrayBuffer（exportFunction），页面读取接口/服务端响应时直接扫描 percentUsed 字段并上报原生 /usage；打开页面加载数据即更新额度，不再要先点 Muse 设置页。
-            - v3.2.2 修复页面世界探针未真正执行：Reynard 内核已是 Gecko 162，改用 readerview manifest content_scripts 的 world="MAIN" + run_at=document_start 加载新增 musedock-page.js（Firefox 128+ MAIN world 不受 Muse 严格 CSP 限制，直接使用页面同源身份覆写 fetch），不再依赖读取 CSP nonce；content script 保留事件桥与原生 action 种子，诊断日志新增 main probe active/page probe ready。
+            - v3.2.3 回滚 v3.2.2 的 manifest MAIN world 注入（会导致页面加载不出并出现后台后反复启动）；恢复 v3.2.1 的 readerview 注入与启动流程，仅保留版本号更新与诊断标签，先保证 App 正常打开。
             - v3.2.1 额度自动发现修复账号2不显示：从已登录页 HTML 的 Next chunk 中查找设置模块的 fetchSubscriptionAction action ID（force-cache 复用已加载 chunk、不重复下载），用 [{includeAgreement:true}] + Next-Action/Accept/Sec-Fetch 同源 fetch 重放 POST / 拿到并解析 percentUsed；不再依赖先点设置学到 action，成功后把 action 跨账号写回原生共享。修复设置页因额度/资料通知 reloadData 后滚动位置跳回顶部（reloadSettingsPreservingScroll 保留 contentOffset）。重开助手轮询再缩短（旧进程退出检测 30ms、拉起进程探测 30ms、退出等待 30ms）；新增诊断日志（自动重开/额度发现/刷新/设置）。
 
             - v3.2.0 额度与 Muse 角色资料改为真正的页面世界探针：利用 Muse 响应 CSP nonce 在 document_start 注入 page-world 脚本，原生覆写 window.fetch（保持页面同源 principal，不再触发登录 403），拦截 Next.js server action（同源 POST / + next-action）与 usage/quota/subscription/billing 响应抓 percentUsed；学到 next-action 与 body 后缓存并跨账号通过原生共享，自动定时重放刷新额度（不用先点设置）。同时拦截 /api/* 响应与内嵌 RSC 中的 muse_profile/profile_picture_url，自动更新当前账号的角色名称与头像（修复 v3.1.8/3.1.9 请求错接口/Gecko Xray 未命中）。自动重开助手缩短等待与进程探测间隔，首次进入账号打开 Muse 的等待再缩短。
